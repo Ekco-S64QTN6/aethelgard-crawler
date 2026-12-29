@@ -85,17 +85,29 @@ export function rollFeedback(rng, field) {
   return rng.weighted(FEEDBACK.map((f) => [f, f.w(field)]));
 }
 
+// One extra point per caster level after the first keeps spells useful as
+// health pools and weapon tiers grow. Preview and resolution share the roll.
+function spellAmount(c, roll, amp, healData) {
+  const mult = healData ? healingMultiplier(c, healData) : 1;
+  return Math.max(1, Math.round((roll + Math.max(0, spellPower(c)) + c.level - 1) * amp * mult));
+}
+
+export function healingMultiplier(c, data) {
+  return data.classes.advanced[c.cls]?.[c.adv]?.bonuses?.heal_mult || (c.cls === 'Cleric' && !c.adv ? 1.25 : 1);
+}
+
+export function spellRange(c, sp, field, data) {
+  const [n, sides] = sp.dice;
+  const heal = sp.kind === 'heal' || sp.kind === 'heal_all';
+  return [n, n * sides].map(roll => spellAmount(c, roll, amplification(field), heal && data));
+}
+
 export function healAmount(c, rng, dice, amp, data) {
-  const mult = (data.classes.advanced[c.cls]?.[c.adv]?.bonuses?.heal_mult) || (c.cls === 'Cleric' && !c.adv ? 1.25 : 1);
-  let t = 0;
-  for (let i = 0; i < dice[0]; i++) t += rng.d(dice[1]);
-  return Math.max(1, Math.round((t + Math.max(0, spellPower(c))) * amp * mult));
+  return spellAmount(c, rng.dice(...dice), amp, data);
 }
 
 export function damageAmount(c, rng, dice, amp) {
-  let t = 0;
-  for (let i = 0; i < dice[0]; i++) t += rng.d(dice[1]);
-  return Math.max(1, Math.round((t + Math.max(0, spellPower(c))) * amp));
+  return spellAmount(c, rng.dice(...dice), amp);
 }
 
 export function mpRegenPerSec(c) {

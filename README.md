@@ -5,6 +5,10 @@ of Kaiacord's `!rpg`. Four adventurers leave Oakhaven, go down through the toppl
 Aeridor, and descend the 77 floors of the Ironvein Deep beneath the Spine of the World to the
 rotting, blighted heart of the mountain.
 
+![The Upper Galleries with a glowing Ley crystal and the party HUD](docs/screenshots/dungeon.webp)
+
+[Title screen](docs/screenshots/title.webp) · [Oakhaven](docs/screenshots/town.webp) · [Crystal Dragon](docs/screenshots/guard.webp) · [Map](docs/screenshots/map.webp) · [Project review](docs/REVIEW.md)
+
 - **Step movement and 90° turns**, with a short camera interpolation; every step is checked against
   the map array first, so walls, closed doors, portcullises and monsters block it.
 - **Step-frustum renderer**: a software column caster that draws exactly 4 blocks deep and lets the
@@ -24,11 +28,59 @@ rotting, blighted heart of the mountain.
 
 ## Play
 
-Requirements: Node 18+ (only to serve the files; the game itself has no dependencies) and a browser.
+### Windows x64
+
+Run `release/Aethelgard-Crawler-Setup-0.1.0-x64.exe`. Setup installs for the current user,
+adds the [helmet icon](docs/ART.md#launcher-icon) to the desktop and Start menu, and offers
+to launch the game. The installer includes the game and its runtime for offline play. This
+local build is unsigned, so Windows may ask you to confirm the publisher. Uninstalling through
+Windows Settings leaves the saved parties in your profile.
+
+The installer is a local build output. To build it from a checkout, use a recent Node.js
+release with npm and run these commands from the project folder.
+
+```sh
+npm ci
+npm run dist:win
+```
+
+The first build downloads Electron and the NSIS tools. The build includes only the original
+art pack and writes to `release/`. It does not upload anything.
+
+### Linux desktop
+
+Click the **Aethelgard Crawler** helmet on the desktop or launch it from the Games menu.
+
+```sh
+./play.py             # open the game directly
+./play.py --install   # add desktop and Games menu shortcuts for this user
+```
+
+The window uses the system Python 3, PyGObject, GTK 3 and WebKitGTK 4.1. On Arch the packages
+are `python-gobject`, `gtk3`, `webkit2gtk-4.1` and `gst-plugins-good` for sound. All assets load
+from this folder. No server is needed. The equivalent npm commands are `npm run desktop` and
+`npm run install:desktop`. Reinstall the shortcuts if you move the folder.
+
+### Desktop controls and saves
+
+**F11** or **Alt+Enter** toggles fullscreen. Switching windows pauses the dungeon.
+Closing the window or pressing **Ctrl+Q** saves the active party in town or in the dungeon.
+
+**Continue** resumes the last party played. [Saved parties](docs/screenshots/parties.webp)
+lists all three slots, including the original save in slot one. New parties and imports from
+the title screen use an open slot first. When all three are full, choose which party to
+replace and confirm. Each desktop app and browser keeps its own saves. To transfer a party,
+choose **Menu → Export save file** in the old game, then **Import save** on the new title screen.
+
+### Web version
+
+Run this with Node 18+ and open the printed address in your browser.
 
 ```sh
 npm start            # http://127.0.0.1:8137/
 ```
+
+### Controls
 
 | Key | Action |
 |---|---|
@@ -37,12 +89,40 @@ npm start            # http://127.0.0.1:8137/
 | Q / E, ← / → | turn 90° |
 | 1-4 | attack with party member 1-4 |
 | Shift + 1-4 | recast that member's last spell |
-| R | rest (interrupted by anything hostile nearby) |
+| Space | use the displayed action or strike once. Hold Space or the Strike button to keep attacking the same enemy |
+| F | guard against one attack from ahead. Press when the enemy timer turns red |
+| H | open or close the shared field kit. Choose a supply with ← / → and a hero with 1–4 |
+| L | listen for a direction toward the next lever, key, lock, guardian or stair |
+| R | make or break camp. Time passes four times faster until healed or interrupted |
 | I / M / C / Esc | inventory, automap, codex, menu |
 
-Click portraits to open inventories (or to stow the item held on the cursor), click in the view to
-use things, right-click or double-click pack items to use or equip them. The game saves on every
-stair and in town; the menu exports and imports save files.
+Choose **New party** and **Enter Oakhaven** to play with the suggested group. The shrine offers
+a free blessing. Visit **The Aeridor Ruins** to descend. Open the map or another panel to pause
+the dungeon. Hiding the tab also opens the pause menu.
+
+A guard lasts 0.65 seconds and recovers in four seconds. An awakened guardian can fire a bolt down
+a clear corridor up to three steps away. Block it while facing the guardian, or step behind cover.
+Named attacks mark your square in red on the map. Move off that square until the blow lands or
+block the attack. The attacker then takes 25% more damage for 1.5 seconds. An antidote stops
+Venom, which otherwise drains health for six seconds and can leave a hero at 1 HP.
+The compass doubles as a Listen button. In the Codex, the Bestiary lets you search recorded enemies
+by name, family, tier or attack.
+
+The [field kit](docs/screenshots/kit.webp) pauses the dungeon and shows the supplies in
+all four packs. It previews how much health or mana each hero would recover. The kit
+button lights up when a hero is poisoned, falls to 30% health or lower, or needs reviving.
+
+Press **M** or tap the minimap to pick a landmark or explored tile. A gold trail follows known
+ground, avoiding locked doors, lowered gates and spotted traps. The arrow beside the directions
+is relative to your facing. The map always points north. Each floor remembers one waypoint in
+your save. Select the same destination again or press **Clear** to remove it.
+
+Click a portrait to see that character's inventory or give them the held item. Select equipment to
+compare its effect on each eligible hero and equip it directly. The replaced piece goes back into
+the original pack slot. Right-click or double-click for quick use. Click a specific piece of loot
+in the view to hold it. **Take all** distributes nearby loot into available packs and leaves
+the excess on the floor. The game saves on stairs and in town. The menu exports and imports
+save files. The title screen can also import saves. Demo URLs leave the browser save untouched.
 
 ## Build steps
 
@@ -53,6 +133,9 @@ npm run data      # python3 -I tools/import_kaiacord.py [../Kaiacord]   -> data/
 npm run assets    # python3 -I tools/gen_assets.py                      -> assets/generated/
 npm run classic   # python3 -I tools/import_dhplus.py [../Dungeon Hack+] -> assets/imported/ (optional)
 npm test          # node --test tests/
+npm run test:desktop                # GTK launch, save and continue on a private Xvfb display
+npm run descent -- 7 42            # simulate both seeds with normally rolled heroes
+npm run descent -- --guard 7 42    # repeat with timed frontal blocks
 tools/shoot.sh out.png 'demo=1&L=20'   # headless screenshot of any level
 ```
 
@@ -79,8 +162,9 @@ are unchanged; edit the file and re-run `npm run data` to change any of them.
 
 ### Art packs
 
-- **Original** (default, committed): procedural textures, sprites, portraits and synthesized sound
-  from `tools/gen_assets.py`.
+- **Original** (default, committed) uses the [illustrated scenes and texture sheets](docs/ART.md)
+  in `assets/art/` with procedural decorations, fallback textures and synthesized sound from
+  `tools/gen_assets.py`. Cinzel is bundled locally under the [SIL Open Font License](assets/fonts/cinzel-OFL.txt).
 - **Classic** (local only): Dungeon Hack / Eye of the Beholder / Menzoberranzan art decoded by
   Dungeon Hack+ from your own game copies. It is commercial game data: keep it out of anything you
   publish (it is git-ignored).
@@ -89,6 +173,9 @@ are unchanged; edit the file and re-run `npm run data` to change any of them.
 
 ```
 index.html, src/main.js     boot, loop, input, view <-> game bridge
+play.py                     Linux window, local resource loading and desktop launcher
+windows/                    Electron window, NSIS installer and Windows icon resources
+electron-builder.cjs        packaging rules and included assets
 src/engine/                 grid.js (map array, collision, BFS), movement.js (step controller),
                             renderer.js (frustum renderer + click raycast), assets.js, audio.js
 src/game/                   game.js (rules, interaction), levelgen.js (layouts + feature pass),
@@ -96,7 +183,8 @@ src/game/                   game.js (rules, interaction), levelgen.js (layouts +
                             items.js, save.js, data.js
 src/ui/                     hud.js (party grid, log), screens.js (overlays), town.js (Oakhaven)
 data/                       imported Kaiacord content (generated, committed)
-assets/generated/           original art and sound (generated, committed)
+assets/art/, assets/fonts/  illustrated textures, scenes, portraits, icons and display type
+assets/generated/           procedural art and sound (generated, committed)
 tools/                      importers, asset generator, static server, screenshot script
 tests/                      levels (all 80 solvable), game rules + autopilot, renderer
 ```

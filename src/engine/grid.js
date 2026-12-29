@@ -29,6 +29,7 @@ export class Level {
     this.faces = new Map();   // fkey -> { kind, ... }
     this.monsters = [];
     this.seen = new Uint8Array(w * h); // automap memory
+    this.waypoint = null;
     this.ley = new Float32Array(w * h); // Ley-Bleed field (see game/leybleed.js)
     this.meta = {};
   }

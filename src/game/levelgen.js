@@ -608,4 +608,5 @@ export function computeLey(lv, theme, L) {
       if (d >= 0 && d <= 5) lv.ley[i] += c.strength * (1 - d / 6);
     }
   }
+  for (const [i, n] of lv.dampening || []) lv.ley[i] = Math.max(0, lv.ley[i] - n);
 }

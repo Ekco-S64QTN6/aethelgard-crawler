@@ -44,7 +44,7 @@ export function scaleTexture(tex, w, h) {
 
 function light(dist) {
   // Torchlight falloff, then a fade to fog at the edge of the view field.
-  let k = 0.92 / (1 + dist * 0.18 + dist * dist * 0.1);
+  let k = 1.26 / (1 + dist * 0.12 + dist * dist * 0.075);
   if (dist > MAX_DIST - 0.9) k *= Math.max(0, (MAX_DIST - dist) / 0.9);
   return k;
 }
@@ -63,12 +63,48 @@ export class Renderer {
     this.textures = null;
     this.backdrop = null;
     this.visibleCells = new Set();        // cells inside the step frustum this frame
+    this.torchlit = false;
+    this.time = 0;
   }
 
   setTextures(t) {
     this.textures = t;
     this.backdrop = t.backdrop ? scaleTexture(t.backdrop, this.W, this.H) : null;
     this.fog = t.fog || [0, 0, 0];
+  }
+
+  // Light the floor and the vertical faces in the same world coordinates.
+  // Only the small number of lights near the camera can affect this frame.
+  prepareLights(level, px, py, sprites) {
+    this.lights = [];
+    for (const [key, f] of level.faces) {
+      const cool = f.kind === 'crystal' && !f.sealed;
+      if (!cool && f.kind !== 'sconce' && !(f.kind === 'shrine' && !f.used)) continue;
+      const [mx, my, d] = key.split(',').map(Number);
+      const x = mx + 0.5 + DX[d] * 0.64, y = my + 0.5 + DY[d] * 0.64;
+      if (Math.abs(x - px) > 7 || Math.abs(y - py) > 7) continue;
+      const phase = mx * 3 + my * 5 + this.time * (cool ? 2 : 9);
+      const power = cool ? 0.96 + 0.09 * Math.sin(phase) : 1 + 0.08 * Math.sin(phase) + 0.05 * Math.sin(phase * 3.6);
+      this.lights.push({ x, y, dx: DX[d], dy: DY[d], cool, power });
+    }
+    for (const { x, y, glow } of sprites) {
+      if (!glow || Math.abs(x - px) > 6 || Math.abs(y - py) > 6) continue;
+      const power = 0.65 + 0.12 * Math.sin(this.time * 4 + x + y);
+      this.lights.push({ x, y, dx: 0, dy: 0, cool: glow === 'cool', power });
+    }
+  }
+
+  illuminate(x, y) {
+    let warm = this.torchlit ? 0.5 : 0, cool = 0;
+    for (let i = 0; i < this.lights.length; i++) {
+      const l = this.lights[i], dx = x - l.x, dy = y - l.y;
+      const d2 = dx * dx + dy * dy;
+      if (d2 > 4 || dx * l.dx + dy * l.dy < -0.16) continue;
+      const amount = l.power * (1 - d2 * 0.25) / (1 + d2 * 2.6);
+      if (l.cool) cool += amount; else warm += amount;
+    }
+    this.warm = Math.min(1, warm * 0.68);
+    this.cool = Math.min(1, cool * 0.86);
   }
 
   // Precompute floor-feature lookup (0 none, 1 plate, 2 pit) for the floor caster.
@@ -82,12 +118,13 @@ export class Renderer {
     return m;
   }
 
-  shade(v, k, mul = 1) {
+  shade(v, k, mul = 1, local = 0) {
     const r = v & 255, g = (v >>> 8) & 255, b = (v >>> 16) & 255;
-    const f = this.fog, t = this.tint, kk = k * mul;
-    const R = r * kk * t[0] + f[0] * (1 - k);
-    const G = g * kk * t[1] + f[1] * (1 - k);
-    const B = b * kk * t[2] + f[2] * (1 - k);
+    const f = this.fog, t = this.tint, kk = k * mul, fog = Math.max(0, 1 - k);
+    const a = this.warm * local * k, bLight = this.cool * local * k;
+    const R = (r * kk + (r + 45) * a) * t[0] + f[0] * fog;
+    const G = (g * kk + (g + 38) * (a * 0.47 + bLight * 0.68)) * t[1] + f[1] * fog;
+    const B = (b * kk + (b + 40) * (a * 0.13 + bLight)) * t[2] + f[2] * fog;
     return (0xff000000 | (Math.min(255, B) << 16) | (Math.min(255, G) << 8) | Math.min(255, R)) >>> 0;
   }
 
@@ -98,6 +135,8 @@ export class Renderer {
     const dirX = Math.sin(cam.ca), dirY = -Math.cos(cam.ca);
     const plX = Math.cos(cam.ca), plY = Math.sin(cam.ca); // tan(45deg) = 1
     const px = cam.cx - dirX * CAM_BACK, py = cam.cy - dirY * CAM_BACK;
+    this.prepareLights(level, px, py, sprites);
+    this.warm = this.cool = 0;
     const fogPix = this.shade(0, 0);
     this.visibleCells.clear();
 
@@ -127,10 +166,11 @@ export class Renderer {
           if ((o >>> 24) > 128) v = o;
         }
         if (v === -1 && !bd) v = fl.px[Math.floor(fy * fl.h) * fl.w + Math.floor(fx * fl.w)];
-        if (v !== -1) { buf[rowF + x] = this.shade(v, k); depth[rowF + x] = rowDist + 0.02; }
+        this.illuminate(wx, wy);
+        if (v !== -1) { buf[rowF + x] = this.shade(v, k, 1, 0.85); depth[rowF + x] = rowDist + 0.02; }
         if (!bd && cy >= 0) {
           const c = ce.px[Math.floor(fy * ce.h) * ce.w + Math.floor(fx * ce.w)];
-          buf[rowC + x] = this.shade(c, k, 0.85);
+          buf[rowC + x] = this.shade(c, k, 0.68, 0.55);
           depth[rowC + x] = rowDist + 0.02;
         }
       }
@@ -162,7 +202,7 @@ export class Renderer {
           let u = side === 0 ? py + perp * rdy : px + perp * rdx;
           u -= Math.floor(u);
           if (face === 1 || face === 0) u = 1 - u;
-          opaque = { perp, u, side, mx, my, face, cell, solid };
+          opaque = { perp, u, side, mx, my, face, cell, wx: px + perp * rdx, wy: py + perp * rdy };
           break;
         }
         this.visibleCells.add(mx + ',' + my);
@@ -174,7 +214,7 @@ export class Renderer {
           else { t = (mx + 0.5 - px) / rdx; u = py + rdy * t - my; flip = rdx < 0; }
           if (t > 0 && u >= 0 && u < 1) {
             if (flip) u = 1 - u;
-            const hit = { perp: t, u, side: bar.axis === 'x' ? 1 : 0, mx, my, bar, cell };
+            const hit = { perp: t, u, side: bar.axis === 'x' ? 1 : 0, mx, my, bar, cell, wx: px + t * rdx, wy: py + t * rdy };
             if (!cell.gate && bar.open <= 0) { opaque = hit; break; }
             layers.push(hit);
           }
@@ -199,11 +239,13 @@ export class Renderer {
     const bot = hz + (CAM_H * focal) / perp;
     const y0 = Math.max(0, Math.floor(top)), y1 = Math.min(H, Math.ceil(bot));
     const k = light(perp);
-    const sideMul = hit.side === 1 ? 0.78 : 1.0;
+    const sideMul = hit.side === 1 ? 0.87 : 1.0;
+    this.illuminate(hit.wx, hit.wy);
     let tex, deco = null, vOff = 0, cut = 1, alphaTest = false;
     if (hit.bar) {
       const b = hit.bar;
       tex = T.doors[b.tex] || T.wall;
+      if (b.deco) deco = T.decor[b.deco];
       alphaTest = !!hit.cell.gate;
       vOff = b.open;          // panel slides up into the ceiling
       cut = 1 - b.open;       // visible fraction from the top
@@ -212,25 +254,54 @@ export class Renderer {
     } else {
       tex = T.wall;
       const f = level.face(hit.mx, hit.my, hit.face);
+      if (T.walls?.length) {
+        // Stable per block, including on revisits and during camera turns.
+        const hash = Math.imul(hit.mx * 331 + hit.my * 883 + hit.face * 31 + (level.meta.L || 0), 2654435761) >>> 0;
+        const count = f ? Math.min(2, T.walls.length) : T.walls.length;
+        tex = T.walls[(hash >>> 16) % count];
+      }
       if (f && f.tex) deco = T.decor[f.tex] || null;
       if (f && f.wallTex && T.decor[f.wallTex]) tex = T.decor[f.wallTex];
     }
     const tu = Math.min(tex.w - 1, Math.floor(hit.u * tex.w));
     const du = deco ? Math.min(deco.w - 1, Math.floor(hit.u * deco.w)) : 0;
     const span = bot - top;
+    const glow = deco && (deco === T.decor.sconce || deco === T.decor.crystal || deco === T.decor.crystal_cracked);
     for (let y = y0; y < y1; y++) {
       const i = y * W + x;
       if (depth[i] <= perp) continue;
       const v = (y + 0.5 - top) / span;
+      if (v < 0) continue;
       if (v > cut) break;
-      let c = tex.px[Math.min(tex.h - 1, Math.floor((v + vOff) * tex.h)) * tex.w + tu];
+      const c = tex.px[Math.min(tex.h - 1, Math.floor((v + vOff) * tex.h)) * tex.w + tu];
       if (alphaTest && (c >>> 24) < 128) continue;
-      if (deco) {
-        const dc = deco.px[Math.min(deco.h - 1, Math.floor(v * deco.h)) * deco.w + du];
-        if ((dc >>> 24) > 128) c = dc;
-      }
-      buf[i] = this.shade(c, k, sideMul);
+      const dc = deco && deco.px[Math.min(deco.h - 1, Math.floor((v + vOff) * deco.h)) * deco.w + du];
+      const onDecal = (dc >>> 24) > 128;
+      const edge = Math.min(1, 0.5 + 4.2 * Math.min(v, 1 - v));
+      const local = 1.35 - 3.5 * (v - 0.42) ** 2;
+      const mul = onDecal ? (glow ? 1.55 : 1.25) : sideMul * edge;
+      buf[i] = this.shade(onDecal ? dc : c, k, mul, onDecal ? 0.35 : local);
       depth[i] = perp;
+    }
+  }
+
+  // Project a contact shadow onto visible floor pixels. Compare against
+  // the floor depth so the shadow cannot paint walls, bars or other sprites.
+  shadow(cx, bottom, radius, dep) {
+    const ry = Math.max(1, radius * 0.34 / dep);
+    const y0 = Math.max(this.horizon, Math.floor(bottom - ry)), y1 = Math.min(this.H, bottom + ry);
+    const x0 = Math.max(0, Math.floor(cx - radius)), x1 = Math.min(this.W, cx + radius);
+    for (let y = y0; y < y1; y++) {
+      const floor = (CAM_H * this.focal) / (y + 0.5 - this.horizon) + 0.02;
+      const dy = ((y + 0.5 - bottom) / ry) ** 2;
+      for (let x = x0; x < x1; x++) {
+        const i = y * this.W + x;
+        if (Math.abs(floor - this.depth[i]) > 0.001) continue;
+        const d2 = dy + ((x + 0.5 - cx) / radius) ** 2;
+        if (d2 >= 1) continue;
+        const v = this.buf[i], a = 0.27 + 0.73 * d2;
+        this.buf[i] = 0xff000000 | (((v >> 16 & 255) * a) << 16) | (((v >> 8 & 255) * a) << 8) | ((v & 255) * a);
+      }
     }
   }
 
@@ -247,10 +318,13 @@ export class Renderer {
     const wid = hgt * (tex.w / tex.h) * (s.wScale || 1);
     const bottom = hz + ((CAM_H - (s.lift || 0)) * focal) / dep;
     const top = bottom - hgt;
-    const x0 = Math.max(0, Math.floor(scx - wid / 2)), x1 = Math.min(W, Math.ceil(scx + wid / 2));
-    const y0 = Math.max(0, Math.floor(top)), y1 = Math.min(H, Math.ceil(bottom));
+    const x0 = Math.max(0, Math.ceil(scx - wid / 2 - 0.5)), x1 = Math.min(W, Math.ceil(scx + wid / 2 - 0.5));
+    const y0 = Math.max(0, Math.ceil(top - 0.5)), y1 = Math.min(H, Math.ceil(bottom - 0.5));
     if (x0 >= x1 || y0 >= y1) return;
+    if (s.kind === 'monster') s.center = [scx, top + hgt * 0.52, hgt];
     const k = light(dep);
+    if (!this.backdrop) this.shadow(scx, hz + CAM_H * focal / dep - hgt * 0.025, wid * (s.lift ? 0.32 : 0.47), dep);
+    this.illuminate(s.x, s.y);
     const tint = s.tint || null, flash = s.flash || 0;
     for (let x = x0; x < x1; x++) {
       const u = Math.min(tex.w - 1, Math.floor(((x + 0.5 - (scx - wid / 2)) / wid) * tex.w));
@@ -267,7 +341,7 @@ export class Renderer {
           if (flash) { r += (255 - r) * flash; g += (255 - g) * flash * 0.6; b += (255 - b) * flash * 0.6; }
           c = (0xff000000 | (Math.min(255, b) << 16) | (Math.min(255, g) << 8) | Math.min(255, r)) >>> 0;
         }
-        buf[i] = this.shade(c, k);
+        buf[i] = this.shade(c, k, 1.22, 0.5);
         depth[i] = dep;
       }
     }
@@ -276,6 +350,7 @@ export class Renderer {
   // Click raycast: which grid object is under view pixel (sx, sy)?
   // Returns {type:'face'|'door'|'gate'|'stairs'|'floor'|'sprite', ...} or null.
   pick(level, cam, sx, sy, sprites = []) {
+    sx = Math.floor(sx); sy = Math.floor(sy);
     const { W, focal } = this;
     const hz = this.horizon;
     const dirX = Math.sin(cam.ca), dirY = -Math.cos(cam.ca);
@@ -292,7 +367,10 @@ export class Renderer {
       const scx = W / 2 + (lat / dep) * focal;
       const hgt = (s.h * focal) / dep, wid = hgt * (s.tex.w / s.tex.h) * (s.wScale || 1);
       const bottom = hz + ((CAM_H - (s.lift || 0)) * focal) / dep;
-      if (sx >= scx - wid / 2 && sx <= scx + wid / 2 && sy >= bottom - hgt && sy <= bottom) {
+      const u = Math.floor((sx + 0.5 - scx + wid / 2) * s.tex.w / wid);
+      const v = Math.floor((sy + 0.5 - bottom + hgt) * s.tex.h / hgt);
+      if (u >= 0 && u < s.tex.w && v >= 0 && v < s.tex.h
+          && (s.tex.px[v * s.tex.w + (s.mirror ? s.tex.w - 1 - u : u)] >>> 24) >= 128) {
         if (!best || dep < best.dist) best = { type: 'sprite', sprite: s, dist: dep };
       }
     }
@@ -342,7 +420,7 @@ export class Renderer {
       }
     }
     if (best && (!hit || best.dist < hit.dist)) return best;
-    return hit;
+    return hit?.type === 'face' && hit.v < 0 ? null : hit;
   }
 }
 

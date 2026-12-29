@@ -44,8 +44,10 @@ export function itemKind(key) {
   const n = d.name.toLowerCase();
   switch (d.slot) {
     case 'weapon':
-      if (/bow|crossbow|sling/.test(n)) return 'bow';
+      if (/bow|recurve|sling/.test(n)) return 'bow';
+      if (key === 'aethervane') return 'staff';
       if (/staff|wand|scepter|rod|focus|orb|chime|cipher|singularity|spire|speaker|voice of/.test(n)) return 'staff';
+      if (/mace|morningstar/.test(n)) return 'mace';
       return 'weapon';
     case 'armor': return 'armor';
     case 'head': return 'head';
@@ -56,6 +58,7 @@ export function itemKind(key) {
   if (key === 'ether') return 'ether';
   if (/elixir|moonwater|phoenix/.test(key)) return 'elixir';
   if (d.gem_tier || /pearl|topaz|peridot|emerald|opal|ruby|sapphire|jacinth|diamond/.test(key)) return 'gem';
+  if (key === 'bandage') return 'bandage';
   if (INGREDIENTS.has(key) || /herb|bandage/.test(key)) return 'herb';
   if (key === 'aeridor_shard' || key === 'deep_fragment' || key === 'mountain_shard') return 'shard';
   if (key === 'torch' || key === 'lightstone') return 'torch';
@@ -74,7 +77,7 @@ export function isStackable(key) {
 export function weaponReach(key) {
   if (!key) return 'melee';
   const k = itemKind(key);
-  return k === 'bow' || k === 'staff' ? 'ranged' : 'melee';
+  return k === 'bow' || k === 'staff' || key === 'throwing_knife' ? 'ranged' : 'melee';
 }
 
 export function canEquip(char, key) {

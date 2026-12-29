@@ -4,14 +4,14 @@ import { DX, DY, ckey, DIR_NAMES } from '../engine/grid.js';
 import { Mover, FORWARD } from '../engine/movement.js';
 import { Rng, rng as globalRng } from '../core/rng.js';
 import { buildLevel, levelInfo, TOTAL_LEVELS, RUINS_FLOORS, rollLoot, lootTier, computeLey } from './levelgen.js';
-import { makeMonster, updateMonsters } from './monsters.js';
-import { itemDef } from './items.js';
+import { makeMonster, updateMonsters, canStrike, onTarget, specialAttack } from './monsters.js';
+import { itemDef, itemKind } from './items.js';
 import {
-  maxHp, maxMp, gainXp, addToPack, removeFromPack, packHas, attackCooldown, reach, klass, title, advance,
+  maxHp, maxMp, gainXp, addToPack, removeFromPack, packHas, attackCooldown, reach, klass, title, advance, exchangeItems,
 } from './party.js';
-import { resolvePlayerHit, resolveMonsterHit, targetSlot, undeadCheck } from './combat.js';
+import { resolvePlayerHit, resolveMonsterHit, targetSlots, damageAfterWard, undeadCheck } from './combat.js';
 import {
-  SPELLS, knownSpells, feedbackRisk, mitigation, amplification, rollFeedback, healAmount, damageAmount, mpRegenPerSec, bleedLabel,
+  SPELLS, knownSpells, feedbackRisk, mitigation, amplification, rollFeedback, healAmount, healingMultiplier, damageAmount, mpRegenPerSec, bleedLabel,
 } from './magic.js';
 
 // "the goblin", but "The Mountain Heart" already carries its article.
@@ -21,12 +21,22 @@ const The = (m) => { const s = the(m); return s[0].toUpperCase() + s.slice(1); }
 const DOOR_SPEED = 1.8;     // panel travel per second
 const REACH_FACE = 1.05;    // click distance for wall objects (the adjacent wall)
 const REACH_DOOR = 1.6;     // a door one block ahead
+export const GUARD_WINDOW = 0.65;
+export const GUARD_COOLDOWN = 4;
+export const CAMP_SPEED = 4;
 
 export class Game {
   constructor(data, { seed = (Date.now() & 0x7fffffff), rng = globalRng } = {}) {
     this.data = data;
     this.seed = seed;
     this.rng = rng;
+    this.listeners = {};
+    this.saveSlot = 0;
+    this.resetCampaign();
+  }
+
+  resetCampaign() {
+    this.stopStrike();
     this.party = [];
     this.gold = 0;
     this.mode = 'title';      // title | create | dungeon | town | blackout | victory
@@ -35,14 +45,17 @@ export class Game {
     this.levels = new Map();  // L -> Level (kept for the session; saved by save.js)
     this.mover = new Mover(0, 0, 0);
     this.time = 0;
+    this.guardUntil = 0;
+    this.guardReady = 0;
     this.hand = null;         // item held on the cursor: { key, n }
     this.flags = { flame: false, altar: false, symbolGiven: false, liftStops: [], kills: {}, seenMonsters: {}, pagesFound: [], setsDone: [], quests: {}, fountainUsed: false };
     this.deepest = 0;
-    this.listeners = {};
+    this.resting = false;
     this.viewTint = null;     // { rgb:[r,g,b], t }
     this.shake = 0;
     this.lastRoom = null;
     this.input = [];          // buffered movement commands
+    this.emit('reset');
   }
 
   // ── Events (UI, audio) ────────────────────────────────────────────────────
@@ -52,17 +65,22 @@ export class Game {
   sfx(name) { this.emit('sfx', name); }
 
   // ── Setup ─────────────────────────────────────────────────────────────────
-  startNew(party) {
+  startNew(party, slot = 0) {
+    this.resetCampaign();
+    this.saveSlot = slot;
     this.party = party;
     this.gold = 30;
-    this.flags.quests = {};
     this.goTown('You arrive in Oakhaven, where the Trade Road meets the Whisperwood edge. Grey, damp, watchful. The smell of woodsmoke and wet earth.');
   }
 
-  goTown(msg) {
+  goTown(msg, returning = true) {
+    this.stopStrike();
+    this.guardUntil = 0;
+    this.input.length = 0;
+    this.resting = false;
     this.mode = 'town';
     this.level = null;
-    this.flags.fountainUsed = false;
+    if (returning) this.flags.fountainUsed = false;
     this.emit('ambient', null);
     if (msg) this.log(msg, 'lore');
     this.emit('mode', 'town');
@@ -70,6 +88,9 @@ export class Game {
 
   // arrive: 'up' = came down the stairs (start at the up stairs), 'down' = climbed up.
   enterLevel(L, arrive = 'up') {
+    this.stopStrike();
+    this.guardUntil = 0;
+    this.input.length = 0;
     this.L = L;
     if (!this.levels.has(L)) this.levels.set(L, buildLevel(L, this.data, this.seed));
     this.level = this.levels.get(L);
@@ -106,10 +127,31 @@ export class Game {
   // ── Per-frame update ──────────────────────────────────────────────────────
   update(dt) {
     if (this.mode !== 'dungeon') return;
+    // Pass time at camp without skipping a pursuer's movement or the
+    // instant that it interrupts rest. Timed buffs expire at the same rate.
+    this.tick(dt);
+    for (let i = 1; i < CAMP_SPEED && this.resting && this.mode === 'dungeon'; i++) this.tick(dt);
+  }
+
+  tick(dt) {
     this.time += dt;
     const finished = this.mover.update(dt);
     if (finished) this.markSeen();
     if (!this.mover.busy && this.input.length) this.runCommand(this.input.shift());
+    // A buffered step can leave the dungeon or trigger a fatal trap.
+    if (this.mode !== 'dungeon') return;
+    if (this.striking) {
+      if (!this.striking.alive || this.monsterAhead(3) !== this.striking) this.stopStrike();
+      else if (this.time >= this.nextStrike) {
+        const action = this.strikeAction(this.striking);
+        if (!action.target) this.stopStrike();
+        else if (action.run) {
+          this.nextStrike = this.time + 0.2;
+          action.run();
+          if (this.mode !== 'dungeon') return;
+        }
+      }
+    }
     const lv = this.level;
     for (const c of lv.cells.values()) {
       for (const b of [c.door, c.gate]) {
@@ -120,6 +162,7 @@ export class Game {
       }
     }
     updateMonsters(this, dt);
+    if (this.mode !== 'dungeon') return;
     for (const m of lv.monsters) {
       m.vx = m.vx === undefined ? m.x + 0.5 : m.vx + (m.x + 0.5 - m.vx) * Math.min(1, dt * 9);
       m.vy = m.vy === undefined ? m.y + 0.5 : m.vy + (m.y + 0.5 - m.vy) * Math.min(1, dt * 9);
@@ -127,8 +170,16 @@ export class Game {
     for (const c of this.party) {
       for (const k of Object.keys(c.cond)) {
         if (c.cond[k] === Infinity) continue;
-        c.cond[k] -= dt;
-        if (c.cond[k] <= 0) delete c.cond[k];
+        const before = c.cond[k];
+        const left = c.cond[k] = Math.max(0, before - dt);
+        // Derive ticks from remaining time so saves preserve the next tick.
+        if (k === 'poisoned' && Math.ceil(left / 2) < Math.ceil(before / 2) && c.hp > 1) {
+          const loss = Math.min(c.hp - 1, Math.ceil(maxHp(c, this.data) / 40));
+          c.hp -= loss;
+          c.flash = 0.45;
+          this.log(`Poison costs ${c.name} ${Math.ceil(loss)} HP.`, 'bad');
+        }
+        if (!left) delete c.cond[k];
       }
       c.flash = Math.max(0, c.flash - dt * 3);
       if (c.alive) {
@@ -145,15 +196,25 @@ export class Game {
   // Camp in place: HP and mana come back while nothing hostile is near.
   threatNear() {
     const P = this.mover;
-    return this.level.monsters.some((m) => m.alive && Math.abs(m.x - P.x) + Math.abs(m.y - P.y) <= (m.awake ? 7 : 2));
+    const lv = this.level;
+    let dist;
+    return lv.monsters.some((m) => {
+      if (m.alive && canStrike(lv, m, P)) return true;
+      const range = m.awake && !m.guard && !m.guardian ? 7 : 2;
+      if (!m.alive || Math.abs(m.x - P.x) + Math.abs(m.y - P.y) > range) return false;
+      dist ??= lv.bfs(P.x, P.y, (x, y) => !lv.isSolid(x, y) && !lv.barrierAt(x, y) && !lv.cell(x, y)?.stairs);
+      const d = dist[lv.idx(m.x, m.y)];
+      return d >= 0 && d <= range;
+    });
   }
 
   toggleRest() {
     if (this.mode !== 'dungeon') return;
     if (this.resting) { this.stopRest('You break camp.'); return; }
     if (this.threatNear()) { this.log('You cannot rest with enemies nearby.', 'bad'); return; }
+    this.input.length = 0;
     this.resting = true;
-    this.log('The party sits with their backs to the stone and rests. (R to stop)');
+    this.log('You make camp. Time passes quickly. Press R to stop.');
   }
 
   stopRest(msg) {
@@ -172,12 +233,13 @@ export class Game {
       if (mm) c.mp = Math.min(mm, c.mp + mm * 0.06 * dt);
       if (c.hp < mh || (mm && c.mp < mm)) full = false;
     }
-    if (full) this.stopRest('Rested. Everyone is whole again.');
+    if (full) this.stopRest('Rested. The survivors are at full strength.');
   }
 
   // ── Movement ──────────────────────────────────────────────────────────────
   command(cmd) {
     if (this.mode !== 'dungeon') return;
+    this.stopStrike();
     this.stopRest();
     if (this.mover.busy) { if (this.input.length < 2) this.input.push(cmd); return; }
     this.runCommand(cmd);
@@ -252,6 +314,7 @@ export class Game {
     for (const c of this.party) {
       if (!c.alive || !this.rng.chance(0.6)) continue;
       this.damageChar(c, this.rng.dice(plate.dmg, 6), 'the trap');
+      if (this.mode !== 'dungeon') return;
     }
   }
 
@@ -262,7 +325,17 @@ export class Game {
     const mark = (x, y) => { if (lv.inBounds(x, y)) lv.seen[lv.idx(x, y)] = 1; };
     mark(this.mover.x, this.mover.y);
     for (let d = 0; d < 4; d++) mark(this.mover.x + DX[d], this.mover.y + DY[d]);
-    if (cells) for (const k of cells) { const [x, y] = k.split(',').map(Number); mark(x, y); for (let d = 0; d < 4; d++) mark(x + DX[d], y + DY[d]); }
+    if (cells) for (const k of cells) {
+      const [x, y] = k.split(',').map(Number);
+      mark(x, y);
+      // The renderer reports open cells up to and including a closed door.
+      // Outline their walls without revealing unseen rooms beyond the door.
+      if (lv.barrierAt(x, y)) continue;
+      for (let d = 0; d < 4; d++) {
+        const nx = x + DX[d], ny = y + DY[d];
+        if (lv.isSolid(nx, ny) || lv.cell(nx, ny)?.stairs) mark(nx, ny);
+      }
+    }
   }
 
   // ── Party actions ─────────────────────────────────────────────────────────
@@ -271,17 +344,27 @@ export class Game {
   setCooldown(c, sec) { c.ready = this.time + sec; c.cdTotal = sec; }
 
   // The first living monster straight ahead within `max` blocks, with clear sight.
-  monsterAhead(max) {
+  monsterAhead(max, rel = 0) {
     const lv = this.level;
-    const d = this.mover.dir;
+    const d = (this.mover.dir + rel) & 3;
     let x = this.mover.x, y = this.mover.y;
     for (let i = 1; i <= max; i++) {
       x += DX[d]; y += DY[d];
-      if (lv.isSolid(x, y) || lv.barrierAt(x, y)) return null;
+      if (lv.isSolid(x, y) || lv.barrierAt(x, y) || lv.cell(x, y)?.stairs) return null;
       const m = lv.monsterAt(x, y);
       if (m) return m;
     }
     return null;
+  }
+
+  guard() {
+    if (this.mode !== 'dungeon' || this.guardReady > this.time) return;
+    const m = this.monsterAhead(3);
+    if (!m || m.held > 0 || !canStrike(this.level, m, this.mover) || !onTarget(m, this.mover)) return;
+    this.stopRest();
+    this.guardUntil = this.time + GUARD_WINDOW;
+    this.guardReady = this.time + GUARD_COOLDOWN;
+    this.sfx('swing');
   }
 
   attack(slot) {
@@ -295,24 +378,37 @@ export class Game {
     if (!m) { this.sfx('swing'); this.setCooldown(c, cd * 0.5); return; }
     this.setCooldown(c, cd);
     this.sfx('swing');
-    m.awake = true;
     const r = resolvePlayerHit(c, m, this.data, this.rng);
-    if (r.fumble) { this.log(`${c.name} fumbles.`); this.sfx('miss'); return; }
-    if (!r.hit) { this.log(`${c.name} misses ${the(m)}.`); this.sfx('miss'); return; }
+    const style = ranged ? itemKind(c.equip.weapon) : 'melee';
+    if (!r.hit) {
+      this.alert(m);
+      this.log(r.fumble ? `${c.name} fumbles.` : `${c.name} misses ${the(m)}.`);
+      this.emit('impact', m, 'Miss', style, slot);
+      this.sfx('miss');
+      return;
+    }
     this.sfx('hit');
     const procs = r.procs.length ? ` (${r.procs.join(', ')})` : '';
     this.log(`${c.name} ${r.crit ? 'CRITS' : 'hits'} ${the(m)} for ${r.dmg}${procs}.`, r.crit ? 'crit' : '');
     if (r.heal) this.healChar(c, r.heal);
-    this.damageMonster(m, r.dmg, c);
+    this.damageMonster(m, r.dmg, c, style, r.crit);
   }
 
-  damageMonster(m, dmg, by) {
+  alert(m) {
+    if (m.guardian && !m.awake && m !== this.monsterAhead(1)) m.tAttack = Math.max(m.tAttack, 1.4);
+    m.awake = true;
+  }
+
+  damageMonster(m, dmg, by, style = 'spell', crit = false) {
+    this.alert(m);
+    this.emit('impact', m, dmg, style, this.party.indexOf(by), crit);
     m.hp -= dmg;
     m.flash = 1;
     if (m.hp <= 0) this.killMonster(m, by);
   }
 
   killMonster(m, by) {
+    if (m === this.striking) this.stopStrike();
     const lv = this.level;
     m.alive = false;
     m.hp = 0;
@@ -362,15 +458,33 @@ export class Game {
     return null;
   }
 
-  monsterAttacks(m) {
-    const slot = targetSlot(this.party, this.mover.x, this.mover.y, this.mover.dir, m.x, m.y, this.rng);
-    if (slot < 0) return;
-    const c = this.party[slot];
-    const r = resolveMonsterHit(m, c, this.data, this.rng);
+  monsterAttacks(m, inRange = true) {
+    const p = this.mover;
+    const special = m.windup ? specialAttack(m) : null;
+    const dodged = !inRange || !onTarget(m, p);
+    if (dodged || (this.guardUntil > this.time && m === this.monsterAhead(3))) {
+      if (!dodged) {
+        this.guardUntil = 0;
+        this.sfx('plate');
+        this.emit('impact', m, 'Blocked', 'guard');
+      }
+      if (special) m.exposed = 1.5;
+      this.log(`You ${dodged ? 'dodge' : 'block'} ${the(m)}’s ${special?.name || 'attack'}.${special ? ' Exposed!' : ''}`, 'good');
+      return;
+    }
+    const slots = targetSlots(this.party, p.x, p.y, p.dir, m.x, m.y, this.rng, special?.targets);
     this.sfx('growl');
-    if (!r.hit) { this.log(`${The(m)} misses ${c.name}.`); return; }
-    this.log(`${The(m)} ${r.crit ? 'savages' : 'hits'} ${c.name} for ${r.dmg}.`, 'bad');
-    this.damageChar(c, r.dmg, m.name);
+    const attacker = special ? `${The(m)}’s ${special.name}` : The(m);
+    for (const slot of slots) {
+      const c = this.party[slot];
+      const r = resolveMonsterHit(m, c, this.data, this.rng, special?.power);
+      if (!r.hit) { this.log(`${attacker} misses ${c.name}.`); continue; }
+      if (special?.drain) m.hp = Math.min(m.maxHp, m.hp + Math.ceil(Math.min(c.hp, r.dmg) / 3));
+      if (special?.condition && r.dmg > 0) c.cond[special.condition] = special.duration;
+      this.log(`${attacker} ${r.crit ? 'savages' : 'hits'} ${c.name} for ${r.dmg}.`, 'bad');
+      this.damageChar(c, r.dmg, m.name);
+      if (this.mode !== 'dungeon') break;
+    }
   }
 
   onMonsterMoved() {}
@@ -396,11 +510,12 @@ export class Game {
     if (!c.alive) return 0;
     const before = c.hp;
     c.hp = Math.min(maxHp(c, this.data), c.hp + n);
-    return c.hp - before;
+    return Math.ceil(c.hp) - Math.ceil(before);
   }
 
   // Kaiacord's Blackout: lose 10% XP and 5% gold, wake at the Shrine.
   blackout() {
+    this.stopStrike();
     this.mode = 'blackout';
     for (const c of this.party) { c.xp = Math.floor(c.xp * 0.9); c.alive = true; c.hp = 1; c.cond = {}; }
     this.gold = Math.floor(this.gold * 0.95);
@@ -408,6 +523,7 @@ export class Game {
   }
 
   victory() {
+    this.stopStrike();
     this.mode = 'victory';
     this.emit('mode', 'victory');
   }
@@ -420,15 +536,41 @@ export class Game {
     return lv ? lv.ley[lv.idx(this.mover.x, this.mover.y)] : 0;
   }
 
-  cast(slot, id) {
+  areaTargets(kind) {
+    if (!this.level) return [];
+    const vis = this.emitQuery('visibleCells') || new Set();
+    return this.level.monsters.filter(m => m.alive && (kind === 'storm'
+      ? vis.has(ckey(m.x, m.y))
+      : Math.abs(m.x - this.mover.x) + Math.abs(m.y - this.mover.y) <= 2));
+  }
+
+  spellProblem(slot, sp) {
     const c = this.party[slot];
-    const sp = SPELLS[id];
-    if (!c || !sp || !this.ready(c) || this.mode !== 'dungeon') return;
-    if (!knownSpells(c).includes(id)) return;
+    if (this.mode !== 'dungeon') return 'Cast in the dungeon.';
+    if (!c.alive) return `${c.name} has fallen.`;
+    if (!this.ready(c)) return `${c.name} is recovering.`;
+    if (c.cond.silenced > 0) return `${c.name} cannot find the words.`;
+    if (c.mp < sp.mp) return `${c.name} has too little mana.`;
+    if (sp.melee && slot > 1) return `${c.name} must be in the front rank for ${sp.name}.`;
+    const close = sp.melee || sp.kind === 'drain';
+    if (['bolt', 'drain', 'hold'].includes(sp.kind) && !this.monsterAhead(close ? 1 : 3)) {
+      return `${sp.name} needs a foe ${close ? 'directly ' : ''}ahead.`;
+    }
+    if (['storm', 'nova'].includes(sp.kind) && !this.areaTargets(sp.kind).length) {
+      return sp.kind === 'storm' ? 'No foes in sight.' : 'No foes within two steps.';
+    }
+    if (['heal', 'heal_all'].includes(sp.kind) && !this.party.some(p => p.alive && p.hp < maxHp(p, this.data))) {
+      return 'No one needs healing.';
+    }
+    return null;
+  }
+
+  cast(slot, id) {
+    const c = this.party[slot], sp = SPELLS[id];
+    if (!c || !sp || !knownSpells(c).includes(id) || !this.ready(c)) return;
+    const problem = this.spellProblem(slot, sp);
+    if (problem) return this.log(problem);
     this.stopRest();
-    if ((c.cond.silenced || 0) > 0) { this.log(`${c.name} cannot find the words.`); return; }
-    if (c.mp < sp.mp) { this.log(`${c.name} has too little mana.`); return; }
-    if (sp.melee && slot > 1) { this.log(`${c.name} must be in the front rank for ${sp.name}.`); return; }
     c.mp -= sp.mp;
     c.lastSpell = id;
     this.setCooldown(c, 1.2 + sp.power * 0.35);
@@ -458,8 +600,7 @@ export class Game {
         if (!m) { this.log(`${sp.name} finds no target.`); this.sfx('fizzle'); return; }
         let dmg = damageAmount(c, r, sp.dice, amp);
         if (sp.undeadMul && undeadCheck(m, D)) dmg = Math.round(dmg * sp.undeadMul);
-        if (m.ward) dmg = Math.max(1, Math.round(dmg * (1 - m.ward / 100)));
-        m.awake = true;
+        dmg = damageAfterWard(m, dmg);
         this.log(`${c.name}'s ${sp.name} strikes ${the(m)} for ${dmg}.`, 'magic');
         if (sp.kind === 'drain') this.healChar(c, Math.ceil(dmg / 2));
         this.sfx('hit');
@@ -474,19 +615,14 @@ export class Game {
         return;
       }
       case 'storm': case 'nova': {
-        const lv = this.level;
-        const vis = this.emitQuery('visibleCells') || new Set();
-        const targets = lv.monsters.filter((m) => m.alive && (sp.kind === 'storm'
-          ? vis.has(ckey(m.x, m.y))
-          : Math.abs(m.x - this.mover.x) + Math.abs(m.y - this.mover.y) <= 2));
+        const targets = this.areaTargets(sp.kind);
         if (!targets.length) { this.log(`${sp.name} crackles over empty stone.`); return; }
         this.log(`${c.name} casts ${sp.name}!`, 'magic');
         for (const m of targets) {
-          let dmg = damageAmount(c, r, sp.dice, amp);
-          if (m.ward) dmg = Math.max(1, Math.round(dmg * (1 - m.ward / 100)));
-          m.awake = true;
+          const dmg = damageAfterWard(m, damageAmount(c, r, sp.dice, amp));
           this.log(`  ${m.name}: ${dmg}.`, 'magic');
           this.damageMonster(m, dmg, c);
+          if (this.mode !== 'dungeon') break;
         }
         return;
       }
@@ -527,7 +663,10 @@ export class Game {
         const n = 1 + Math.floor(field * 3);
         this.sfx('quake');
         this.shake = 1;
-        for (const c of this.party) this.damageChar(c, r.dice(n, 6), 'falling stone');
+        for (const c of this.party) {
+          this.damageChar(c, r.dice(n, 6), 'falling stone');
+          if (this.mode !== 'dungeon') return;
+        }
         for (const m of lv.monsters) if (m.alive && Math.abs(m.x - P.x) + Math.abs(m.y - P.y) <= 2) this.damageMonster(m, r.dice(n, 6), null);
         break;
       }
@@ -537,6 +676,7 @@ export class Game {
         for (let i = 0; i < dist.length; i++) if (dist[i] >= 3 && dist[i] <= 7) opts.push(i);
         if (opts.length) {
           const i = r.pick(opts);
+          this.input.length = 0;
           P.place(i % lv.w, Math.floor(i / lv.w), r.int(4));
           this.markSeen();
         }
@@ -577,6 +717,139 @@ export class Game {
   // UI-provided queries (e.g. the renderer's visible cells).
   emitQuery(name) { return this.queries?.[name]?.(); }
 
+  // Held inputs are bound to a single enemy. A repeat must never perform a
+  // different context action, even when the target dies on the first swing.
+  holdStrike(action) {
+    if (!action?.target) return;
+    this.striking = action.target;
+    this.nextStrike = this.time + (action.run ? 0.33 : 0);
+    action.run?.();
+  }
+
+  stopStrike() { this.striking = null; }
+
+  strikeAction(target) {
+    const close = this.monsterAhead(1) === target;
+    const inRange = (a, i) => a.alive && (reach(a) === 'ranged' || (close && i < 2));
+    const slot = this.party.findIndex((a, i) => inRange(a, i) && this.ready(a));
+    if (slot >= 0) return { label: `Strike · ${this.party[slot].name}`, target, run: () => this.attack(slot) };
+    if (!this.party.some(inRange)) return close
+      ? { label: 'Swap ranks', run: () => this.emit('inventory', this.party.findIndex(c => c.alive)) }
+      : { label: 'Move closer' };
+    return { label: 'Recovering', target };
+  }
+
+  action() {
+    if (this.mode !== 'dungeon') return null;
+    const lv = this.level, p = this.mover;
+    const [x, y] = p.target(FORWARD);
+    const c = lv.cell(x, y);
+    const enemy = this.monsterAhead(3);
+    if (enemy && lv.monsterAt(x, y) === enemy) return this.strikeAction(enemy);
+    if (c?.door?.locked && this.hand?.key === c.door.key) return { label: 'Unlock door', run: () => this.clickBarrier(x, y) };
+    if (this.hand) return { label: 'Stow item', run: () => {
+      if (!this.stow(this.hand)) return this.log('Every pack is full.');
+      this.hand = null;
+      this.emit('hand');
+    } };
+    for (const [tx, ty] of [[p.x, p.y], [x, y]]) {
+      const tile = lv.cell(tx, ty);
+      if (!tile || lv.barrierAt(tx, ty)) continue;
+      if (tile.chest && !tile.chest.opened) return { label: 'Open chest', run: () => this.openChest(tx, ty) };
+      if (tile.items.length) return { label: tile.items.length > 1 ? 'Take all' : 'Take item', run: () => {
+        // Completing a lore set can itself drop a reward on this tile.
+        const items = tile.items.splice(0);
+        for (const it of items) if (!this.stow(it)) tile.items.push(it);
+        if (tile.items.length < items.length) this.sfx('pickup');
+        if (tile.items.length) this.log('Every pack is full. Some items remain on the floor.');
+      } };
+    }
+    const bar = lv.barrierAt(x, y);
+    if (bar) {
+      if (bar.target === 1) return { label: 'Opening…' };
+      return { label: c.gate ? 'Inspect gate' : bar.locked ? 'Unlock door' : 'Open door', run: () => this.clickBarrier(x, y) };
+    }
+    if (c?.stairs) return { label: c.stairs === 'up' ? 'Ascend' : 'Descend', run: () => this.takeStairs(c.stairs) };
+    const face = (p.dir + 2) & 3;
+    const f = lv.face(x, y, face);
+    if (f) {
+      const labels = { lever: 'Pull lever', button: 'Press button', inscription: 'Read inscription', shrine: 'Visit shrine',
+        crystal: this.partyHasSymbol() && !f.sealed ? 'Seal crystal' : 'Touch crystal', sconce: 'Inspect sconce' };
+      return { label: labels[f.kind], run: () => this.clickFace({ x, y, face, u: 0.5, v: 0.5 }) };
+    }
+    if (c?.plate?.armed && !c.plate.hidden) return { label: 'Disarm trap', run: () => this.clickFloor(x, y) };
+    if (enemy) return this.strikeAction(enemy);
+    return { label: 'Listen', run: () => this.listen() };
+  }
+
+  // A voluntary hint for long mazes. Give only the first direction along
+  // the route to the next prerequisite, without marking unseen squares.
+  listen() {
+    const hint = this.nextObjective();
+    if (!hint) return this.log('Only the sound of your own breathing.', 'lore');
+    const { sound, dir, steps } = hint;
+    const relative = ['ahead', 'to the right', 'behind you', 'to the left'][(dir - this.mover.dir) & 3];
+    const heading = DIR_NAMES[dir].toLowerCase();
+    if (!steps && hint.kind === 'key') this.log(`${sound} is right here. Look down.`, 'ley');
+    else if (!steps) this.log(`${sound} is right here. Face ${heading}.`, 'ley');
+    else this.log(`${sound} echoes from the ${heading}, ${relative}.`, 'ley');
+    this.emit('hint', hint);
+  }
+
+  nextObjective() {
+    const lv = this.level, p = this.mover;
+    if (!lv) return null;
+    const route = (x, y, kind, sound, facing = p.dir) => {
+      const dist = lv.bfs(x, y, (tx, ty) => {
+        const c = lv.cell(tx, ty);
+        return !lv.isSolid(tx, ty) && !c?.stairs && !c?.door?.locked && !(c?.gate && !c.gate.target);
+      });
+      const steps = dist[lv.idx(p.x, p.y)];
+      if (steps < 0) return null;
+      if (!steps) return { kind, sound, steps, dir: facing };
+      for (let i = 0; i < 4; i++) {
+        const [nx, ny, dir] = p.target(i);
+        if (dist[lv.idx(nx, ny)] === steps - 1) return { kind, sound, steps, dir };
+      }
+      return null;
+    };
+    for (const [key, f] of lv.faces) {
+      if (f.kind !== 'lever' || f.on) continue;
+      const [x, y, d] = key.split(',').map(Number);
+      const lever = route(x + DX[d], y + DY[d], 'lever', 'The rattle of a lever chain', (d + 2) & 3);
+      if (lever) return lever;
+    }
+    for (const [key, c] of lv.cells) {
+      if (!c.door?.locked) continue;
+      const item = c.door.key;
+      if (this.hand?.key === item || this.party.some((a) => packHas(a, item))) {
+        const [x, y] = key.split(',').map(Number);
+        const lock = route(x, y, 'lock', 'The answering hum of the lock');
+        if (lock) return lock;
+      }
+      const holder = lv.monsters.find((m) => m.alive && m.carries.includes(item));
+      const carrier = holder && route(holder.x, holder.y, 'carrier', 'A key jangling with each footfall');
+      if (carrier) return carrier;
+      for (const [pos, tile] of lv.cells) {
+        if (!tile.items.some((it) => it.key === item)) continue;
+        const [x, y] = pos.split(',').map(Number);
+        const drop = route(x, y, 'key', 'The faint chime of a fallen key');
+        if (drop) return drop;
+      }
+    }
+    const guardian = lv.monsters.find((m) => m.guardian && m.alive);
+    const guard = guardian && route(guardian.x, guardian.y, 'guardian', 'The guardian’s heartbeat');
+    return guard || (lv.meta.down ? route(...lv.meta.down, 'stairs', 'Wind from the stairs') : null);
+  }
+
+  stow(item) {
+    const member = this.party.find((c) => addToPack(c, item.key, item.n));
+    if (!member) return false;
+    this.log(`${member.name} takes ${itemDef(item.key).name}.`, 'good');
+    this.notePage(item.key);
+    return true;
+  }
+
   // ── Click-to-interact ─────────────────────────────────────────────────────
   // `hit` is the renderer's raycast result for the clicked view pixel.
   interact(hit) {
@@ -613,7 +886,7 @@ export class Game {
     const near = (s.cx === P.x && s.cy === P.y) || (s.cx === front[0] && s.cy === front[1]);
     if (!near) { this.log('Too far away.'); return; }
     if (s.kind === 'chest') return this.openChest(s.cx, s.cy);
-    if (s.kind === 'item') return this.clickFloor(s.cx, s.cy);
+    if (s.kind === 'item') return this.clickFloor(s.cx, s.cy, s.ref);
   }
 
   clickBarrier(x, y) {
@@ -755,7 +1028,7 @@ export class Game {
     this.log(`The chest creaks open: ${gold} gold${loot.length ? ', and ' + loot.map((k) => itemDef(k)?.name).join(', ') : ''}.`, 'good');
   }
 
-  clickFloor(x, y) {
+  clickFloor(x, y, item = null) {
     const lv = this.level;
     const c = lv.ensureCell(x, y);
     if (this.hand) {
@@ -767,7 +1040,9 @@ export class Game {
       return;
     }
     if (c.items.length) {
-      this.hand = c.items.pop();
+      const index = item ? c.items.indexOf(item) : c.items.length - 1;
+      if (index < 0) return;
+      this.hand = c.items.splice(index, 1)[0];
       this.sfx('pickup');
       this.log(`Picked up ${itemDef(this.hand.key).name}. Click a party member to stow it.`);
       this.notePage(this.hand.key);
@@ -783,7 +1058,7 @@ export class Game {
   }
 
   addItemToParty(key) {
-    for (const c of this.party) if (addToPack(c, key, 1)) { this.log(`${c.name} takes ${itemDef(key).name}.`); this.notePage(key); return true; }
+    if (this.stow({ key, n: 1 })) return true;
     this.level?.ensureCell(this.mover.x, this.mover.y).items.push({ key, n: 1 });
     return false;
   }
@@ -808,21 +1083,68 @@ export class Game {
   }
 
   // ── Items ─────────────────────────────────────────────────────────────────
+  itemProblem(c, key) {
+    const d = itemDef(key);
+    if (key.startsWith('lore:') || (key === 'phoenix_feather' && this.party.some(p => !p.alive))) return null;
+    if (!c.alive) return `${c.name} has fallen.`;
+    if (d.hp_restore && c.hp >= maxHp(c, this.data)) return `${c.name} is at full health.`;
+    if (key === 'ether' && c.mp >= maxMp(c)) return `${c.name} needs no mana.`;
+    if (d.on_use === 'cure_poison' && !c.cond.poisoned) return `${c.name} is free of poison.`;
+    if (d.on_use === 'smoke_bomb' && !this.areaTargets('nova').length) return 'No foes within two steps.';
+    return null;
+  }
+
+  // The field kit draws from all four packs without moving an item to
+  // the recipient first. Keep individual stacks in place for trading.
+  supplies() {
+    const stock = new Map();
+    for (const member of this.party) for (const it of member.pack) {
+      if (!it) continue;
+      const d = itemDef(it.key);
+      if (d.hp_restore || it.key === 'ether' || d.on_use === 'cure_poison') {
+        stock.set(it.key, (stock.get(it.key) || 0) + it.n);
+      }
+    }
+    return stock;
+  }
+
+  supplyEffect(key, c) {
+    if (key === 'phoenix_feather') return c.alive ? null : `Revive · ${Math.min(maxHp(c, this.data), 50)} HP`;
+    if (this.itemProblem(c, key)) return null;
+    const d = itemDef(key);
+    if (d.on_use === 'cure_poison') return 'Cure poison';
+    if (key === 'ether') return `+${Math.min(20, maxMp(c) - Math.floor(c.mp))} MP`;
+    if (d.hp_restore) {
+      const n = Math.min(maxHp(c, this.data) - Math.ceil(c.hp), Math.round(d.hp_restore * healingMultiplier(c, this.data)));
+      return n > 0 ? `+${n} HP` : null;
+    }
+    return null;
+  }
+
+  useSupply(key, c) {
+    if (!this.party.includes(c) || !this.supplies().has(key) || !this.supplyEffect(key, c)) return false;
+    const owner = packHas(c, key) ? c : this.party.find(p => packHas(p, key));
+    this.useItem(owner, owner.pack.findIndex(it => it?.key === key), c);
+    if (this.mode === 'town') this.emit('save');
+    return true;
+  }
+
   // Use a consumable from a member's pack (effects from Kaiacord's on_use set).
-  useItem(c, idx) {
-    const it = c.pack[idx];
+  useItem(owner, idx, c = owner) {
+    const it = owner.pack[idx];
     if (!it) return;
     const d = itemDef(it.key);
     const D = this.data;
-    const consume = () => { it.n--; if (it.n <= 0) c.pack[idx] = null; };
+    const problem = this.itemProblem(c, it.key);
+    if (problem) return this.log(problem);
+    const consume = () => { it.n--; if (it.n <= 0) owner.pack[idx] = null; };
     if (it.key.startsWith('lore:')) { this.log(`${d.name}: ${d.description}`, 'lore'); return; }
     if (it.key === 'phoenix_feather') {
-      const dead = this.party.find((p) => !p.alive);
+      const dead = !c.alive ? c : this.party.find((p) => !p.alive);
       if (dead) { dead.alive = true; dead.hp = Math.min(maxHp(dead, D), 50); this.log(`${dead.name} gasps back to life.`, 'good'); this.sfx('heal'); consume(); return; }
     }
-    if (!c.alive) { this.log(`${c.name} is beyond using anything.`); return; }
     if (d.hp_restore) {
-      const mult = D.classes.advanced[c.cls]?.[c.adv]?.bonuses?.heal_mult || (c.cls === 'Cleric' && !c.adv ? 1.25 : 1);
+      const mult = healingMultiplier(c, D);
       const n = this.healChar(c, Math.round(d.hp_restore * mult));
       this.log(`${c.name} uses ${d.name}: +${n} HP.`, 'good');
       this.sfx('heal');
@@ -835,17 +1157,24 @@ export class Game {
         if (this.mode !== 'dungeon') break;
         const lv = this.level, P = this.mover;
         const dist = lv.bfs(P.x, P.y);
-        for (let i = 0; i < dist.length; i++) if (dist[i] >= 0 && dist[i] <= 3) lv.ley[i] = Math.max(0, lv.ley[i] - 0.3);
+        lv.dampening ??= new Map();
+        for (let i = 0; i < dist.length; i++) if (dist[i] >= 0 && dist[i] <= 3) {
+          lv.dampening.set(i, (lv.dampening.get(i) || 0) + Math.min(0.3, lv.ley[i]));
+        }
+        computeLey(lv, lv.meta.theme, this.L);
         this.log(`The ${d.name} drinks the Bleed around you and goes dark.`, 'ley');
         consume();
         return;
       }
       case 'torch': case 'lightstone':
-        for (const p of this.party) p.cond.torchlit = it.key === 'lightstone' ? Infinity : 300;
+        for (const p of this.party) p.cond.torchlit = it.key === 'lightstone' ? Infinity : Math.max(300, p.cond.torchlit || 0);
         this.log(it.key === 'lightstone' ? 'The Lightstone glows. It will not go out.' : 'The torch catches.', 'good');
         if (it.key === 'torch') consume();
         return;
-      case 'adventurers_pack': consume(); for (const k of ['bandage', 'healing_herb', 'torch']) addToPack(c, k, 1); this.log('Bandage, Healing Herb, Torch.'); return;
+      case 'adventurers_pack':
+        if (!exchangeItems([c], [it.key], ['bandage', 'healing_herb', 'torch'])) return this.log('Make room in the pack first.');
+        this.log('Bandage, Healing Herb, Torch.');
+        return;
     }
     switch (d.on_use) {
       case 'atk_boost': c.cond.embered = 90; this.log(`${c.name} is Embered (+2 ATK).`, 'good'); consume(); return;
@@ -876,12 +1205,17 @@ export class Game {
   completeQuest(id) {
     const q = this.data.lore.quests[id];
     const st = this.flags.quests[id];
-    st.state = 'done';
+    if (st.state !== 'active') return false;
     const r = q.rewards;
+    if (r.item && itemDef(r.item) && !this.stow({ key: r.item, n: 1 })) {
+      this.log('Free a pack slot and speak again to claim your reward.', 'bad');
+      return false;
+    }
+    st.state = 'done';
     this.gold += r.gold || 0;
     for (const c of this.party) for (const m of gainXp(c, r.xp || 0, this.data)) this.log(m, 'good');
-    if (r.item && itemDef(r.item)) this.addItemToParty(r.item);
     this.log(q.completion_msg, 'lore');
+    return true;
   }
 
   // ── Info for the UI ───────────────────────────────────────────────────────

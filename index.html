@@ -4,47 +4,80 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Aethelgard Crawler</title>
-  <link rel="icon" href="assets/generated/sprites/icon_coin.png">
+  <link rel="icon" href="assets/art/helmet.png">
+  <link rel="preload" as="image" href="assets/art/aeridor.webp">
   <link rel="stylesheet" href="src/ui/style.css">
 </head>
 <body>
   <div id="app">
+    <header id="head">
+      <img alt="" src="assets/art/crest.svg">
+      <h1 id="where"></h1>
+      <span id="gold"></span>
+      <nav id="tools">
+        <button data-ui="inv" title="Inventory (I)">Inventory</button>
+        <button data-ui="kit" title="Field kit (H)" aria-label="Field kit"><span>Field kit</span></button>
+        <button data-ui="map" title="Automap (M)">Map</button>
+        <button data-ui="codex" title="Lore Codex, bestiary, quests (C)">Codex</button>
+        <button data-ui="menu" title="Menu (Esc)">Menu</button>
+      </nav>
+    </header>
     <main id="stage">
       <div id="view-wrap">
-        <canvas id="view" width="320" height="200" aria-label="First-person view of the dungeon"></canvas>
+        <canvas id="view" width="480" height="300" aria-label="First-person view of the dungeon"></canvas>
         <div id="view-fx"></div>
+        <div id="encounter" hidden>
+          <div><strong id="enemy-name"></strong><span id="enemy-hp"></span></div>
+          <div class="meter hp"><i></i></div>
+          <span id="enemy-info"></span>
+          <div id="windup" hidden><i></i></div>
+        </div>
+        <div id="flank" hidden></div>
+        <div id="bearing" role="status" hidden></div>
         <div id="town" hidden></div>
         <div id="hand-hint" hidden></div>
       </div>
       <div id="bar">
         <div id="nav">
-          <button data-cmd="tl" title="Turn left (Q)">&#x21B6;</button>
-          <button data-cmd="fw" title="Forward (W)">&#x25B2;</button>
-          <button data-cmd="tr" title="Turn right (E)">&#x21B7;</button>
-          <button data-cmd="sl" title="Strafe left (A)">&#x25C0;</button>
-          <button data-cmd="bk" title="Back (S)">&#x25BC;</button>
-          <button data-cmd="sr" title="Strafe right (D)">&#x25B6;</button>
+          <button data-cmd="tl" title="Turn left (Q)" aria-label="Turn left">↶<kbd>Q</kbd></button>
+          <button data-cmd="fw" title="Forward (W)" aria-label="Forward">↑<kbd>W</kbd></button>
+          <button data-cmd="tr" title="Turn right (E)" aria-label="Turn right">↷<kbd>E</kbd></button>
+          <button data-cmd="sl" title="Strafe left (A)" aria-label="Strafe left">←<kbd>A</kbd></button>
+          <button data-cmd="bk" title="Back (S)" aria-label="Back">↓<kbd>S</kbd></button>
+          <button data-cmd="sr" title="Strafe right (D)" aria-label="Strafe right">→<kbd>D</kbd></button>
+        </div>
+        <div id="actions">
+          <button id="action"><span>Interact</span><kbd>Space</kbd></button>
+          <button id="guard" title="Block one attack from ahead for 0.65 seconds (F)" hidden><span></span><kbd>F</kbd></button>
+          <button id="rest"><span>Rest</span><kbd>R</kbd></button>
         </div>
         <div id="status">
-          <div id="where"></div>
-          <div id="compass-ley"><span id="compass"></span><span id="ley" title="Ley-Bleed where the party stands: casting here is stronger and riskier"></span><span id="gold"></span></div>
+          <h2 class="rank">Journal</h2>
           <ol id="log" aria-live="polite"></ol>
         </div>
       </div>
     </main>
     <aside id="side">
       <div id="party"></div>
-      <div id="tools">
-        <button data-ui="inv" title="Inventory (I)">Inventory</button>
-        <button data-ui="map" title="Automap (M)">Map</button>
-        <button data-ui="codex" title="Lore Codex, bestiary, quests (C)">Codex</button>
-        <button data-ui="menu" title="Menu (Esc)">Menu</button>
+      <div id="survey">
+        <button id="map-link" title="Open automap (M)" aria-label="Open automap"><canvas id="mini" width="198" height="198"></canvas></button>
+        <div>
+          <button id="compass" title="Listen for the next objective (L)"></button>
+          <div id="ley" title="Casting in stronger Ley-Bleed amplifies spells and increases feedback risk"></div>
+          <div id="objective"></div>
+        </div>
+      </div>
+      <div id="town-info">
+        <h2 class="rank">Expedition</h2>
+        <div id="deepest"></div>
+        <button id="quests">Quests</button>
+        <button id="travel" class="primary">Enter the ruins</button>
       </div>
     </aside>
   </div>
-  <div id="overlay" hidden><div id="panel" role="dialog"></div></div>
+  <div id="overlay" hidden><div id="panel" role="dialog" aria-modal="true"></div></div>
   <div id="cursor-item" hidden></div>
-  <div id="boot">Loading Aethelgard...</div>
+  <div id="boot">Loading Aethelgard…</div>
   <script type="module" src="src/main.js"></script>
 </body>
 </html>

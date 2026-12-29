@@ -1,22 +1,11 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { data } from './helpers.mjs';
-import { Game } from '../src/game/game.js';
-import { createCharacter, maxHp, addToPack, packHas } from '../src/game/party.js';
-import { Rng } from '../src/core/rng.js';
+import { newGame } from './helpers.mjs';
+import { maxHp, addToPack, packHas } from '../src/game/party.js';
 import { DX, DY } from '../src/engine/grid.js';
 import { FEEDBACK, SPELLS } from '../src/game/magic.js';
 import { makeMonster } from '../src/game/monsters.js';
 import { serialize, deserialize } from '../src/game/save.js';
-
-async function newGame(seed = 7) {
-  const D = await data();
-  const rng = new Rng(seed);
-  const g = new Game(D, { seed, rng });
-  g.startNew([['Brannoc', 'Dwarf', 'Warrior'], ['Edda', 'Human', 'Cleric'], ['Sylith', 'Silvani', 'Ranger'], ['Ilvane', 'Veiled', 'Mage']]
-    .map(([name, race, cls]) => createCharacter({ name, race, cls, portrait: 'p.png' }, D, rng)));
-  return g;
-}
 
 const tick = (g, sec) => { for (let t = 0; t < sec; t += 0.05) g.update(0.05); };
 
@@ -211,7 +200,7 @@ function solveFloor(g) {
       assert.ok(goto(g, kx, ky), `L${L}: reach key`);
       while (lv.cell(kx, ky).items.length && !g.party.some((c) => packHas(c, keyKey))) {
         g.clickFloor(kx, ky);
-        addToPack(g.party[0], g.hand.key, g.hand.n);
+        assert.ok(g.stow(g.hand), `L${L}: pack space for ${g.hand.key}`);
         g.hand = null;
       }
     }
@@ -264,4 +253,158 @@ test('town: shrine flame + altar grant the Symbol, which seals a crystal', async
   assert.ok(lv.meta.crystals[0].sealed);
   assert.ok(after < before, `Bleed dropped (${before.toFixed(2)} -> ${after.toFixed(2)})`);
   void P; void maxHp;
+});
+
+test('starting a new party clears the old campaign and keeps the event listeners', async () => {
+  const g = await newGame();
+  g.enterLevel(80);
+  g.time = 120;
+  g.flags.flame = true;
+  g.flags.pagesFound.push('old');
+  g.hand = { key: 'bone_key', n: 1 };
+  g.input.push({ move: 0 });
+  g.resting = true;
+  const events = [];
+  g.on('mode', (mode) => events.push(mode));
+  g.startNew((await newGame(21)).party);
+  assert.equal(g.levels.size, 0);
+  assert.equal(g.deepest, 0);
+  assert.equal(g.hand, null);
+  assert.equal(g.flags.flame, false);
+  assert.equal(g.resting, false);
+  assert.equal(g.time, 0);
+  assert.deepEqual(g.input, []);
+  assert.deepEqual(g.flags.pagesFound, []);
+  assert.deepEqual(g.liftStops(), [1]);
+  assert.deepEqual(events, ['town']);
+});
+
+test('buffered movement up the last stair finishes in town without processing another step', async () => {
+  const g = await newGame();
+  g.enterLevel(1);
+  g.command({ turn: 1 });
+  g.command({ move: 1 });
+  g.command({ move: 0 });
+  tick(g, 0.4);
+  assert.equal(g.mode, 'town');
+  assert.equal(g.input.length, 0);
+});
+
+test('a reloaded Mountain Heart still triggers victory, even after the guardian ID changes', async () => {
+  const g = await newGame();
+  g.enterLevel(80);
+  const saved = JSON.parse(serialize(g));
+  const guardian = saved.levels[0][1].monsters.find((m) => m.guardian);
+  guardian.id = 12345678;
+  const loaded = await newGame(30);
+  deserialize(loaded, saved);
+  assert.equal(loaded.level.meta.guardianId, guardian.id);
+  assert.equal(loaded.level.meta.finalBossId, guardian.id);
+  loaded.damageMonster(loaded.level.monsters.find((m) => m.guardian), guardian.hp, null);
+  assert.equal(loaded.mode, 'victory');
+});
+
+test('loading preserves cooldowns, shard dampening and the once-per-visit fountain', async () => {
+  const g = await newGame();
+  g.flags.fountainUsed = true;
+  deserialize(g, serialize(g));
+  assert.equal(g.flags.fountainUsed, true);
+  g.enterLevel(1);
+  const c = g.party[0];
+  addToPack(c, 'aeridor_shard');
+  const old = g.bleedHere();
+  g.useItem(c, c.pack.findIndex((it) => it?.key === 'aeridor_shard'));
+  const dampened = g.bleedHere();
+  assert.ok(dampened < old);
+  g.time = 50;
+  g.setCooldown(c, 1.5);
+  const json = serialize(g);
+  g.resting = true;
+  g.input.push({ turn: 1 });
+  deserialize(g, json);
+  assert.equal(g.bleedHere(), dampened);
+  assert.equal(g.party[0].ready - g.time, 1.5);
+  assert.equal(g.resting, false);
+  assert.equal(g.input.length, 0);
+});
+
+test('failed save imports leave the current expedition intact', async () => {
+  const g = await newGame();
+  g.enterLevel(1);
+  const lv = g.level, party = g.party;
+  const bad = JSON.parse(serialize(g));
+  bad.gold = 999;
+  bad.levels[0][1].tiles = '';
+  assert.throws(() => deserialize(g, bad), /floor size/);
+  assert.equal(g.gold, 30);
+  assert.equal(g.level, lv);
+  assert.equal(g.party, party);
+});
+
+test('the action shortcut respects range, ready times, held items and full packs', async () => {
+  const g = await newGame();
+  g.enterLevel(1);
+  const [x, y, d] = g.mover.target(0);
+  const m = makeMonster(g.data, 'goblin', x + DX[d], y + DY[d], 1);
+  m.hp = 1000;
+  g.level.monsters = [m];
+  g.level.setOpen(m.x, m.y);
+  const c = g.level.ensureCell(x, y);
+  g.level.cells.delete(`${m.x},${m.y}`);
+  g.action().run();
+  assert.equal(g.party[0].ready, 0);
+  assert.ok(g.party[2].ready > 0);
+  g.action().run();
+  assert.ok(g.party[3].ready > 0);
+  assert.equal(g.action().run, undefined);
+  m.x = x; m.y = y;
+  g.action().run();
+  assert.ok(g.party[0].ready > 0);
+  m.alive = false;
+  const key = { key: 'aeridorian_key', n: 1 };
+  const item = { key: 'bandage', n: 2 };
+  c.items = [key, item];
+  g.interact({ type: 'sprite', sprite: { kind: 'item', cx: x, cy: y, ref: key } });
+  assert.equal(g.hand, key);
+  assert.deepEqual(c.items, [item]);
+  g.action().run();
+  assert.equal(g.hand, null);
+  assert.ok(packHas(g.party[0], key.key));
+  g.action().run();
+  assert.equal(c.items.length, 0);
+  assert.equal(g.party[0].pack.find((it) => it?.key === 'bandage').n, 3);
+  for (const p of g.party) p.pack.fill({ key: 'iron_plating', n: 1 });
+  c.items.push(key);
+  g.action().run();
+  assert.deepEqual(c.items, [key]);
+});
+
+test('a closed door blocks pursuit and rest interruptions, opening it exposes a threat', async () => {
+  const g = await newGame();
+  g.enterLevel(1);
+  const [x, y, d] = g.mover.target(0);
+  const m = makeMonster(g.data, 'goblin', x + DX[d], y + DY[d], 1);
+  g.level.monsters = [m];
+  g.level.setOpen(m.x, m.y);
+  g.level.ensureCell(x, y).door = { open: 0, target: 0 };
+  assert.equal(g.threatNear(), false);
+  assert.equal(g.monsterAhead(3), null);
+  g.action().run();
+  tick(g, 0.65);
+  assert.equal(g.threatNear(), true);
+  assert.equal(g.monsterAhead(3), m);
+  assert.ok(m.tAttack > 0);
+});
+
+test('listening points along a route to each floor’s next objective without revealing the map', async () => {
+  const g = await newGame();
+  let heard;
+  g.on('log', (text) => { heard = text; });
+  for (let L = 1; L <= 80; L++) {
+    g.enterLevel(L);
+    const before = g.level.seen.slice();
+    g.listen();
+    assert.match(heard, /echoes from the (north|south|east|west)|right here/, 'level ' + L);
+    assert.deepEqual(g.level.seen, before);
+  }
 });

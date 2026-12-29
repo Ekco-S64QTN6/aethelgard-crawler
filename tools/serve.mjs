@@ -11,6 +11,9 @@ const PORT = Number(process.env.PORT || process.argv[2] || 8137);
 const HOST = process.env.HOST || '127.0.0.1';
 const TYPES = { '.html': 'text/html; charset=utf-8', '.js': 'text/javascript; charset=utf-8', '.mjs': 'text/javascript; charset=utf-8', '.css': 'text/css; charset=utf-8', '.json': 'application/json; charset=utf-8', '.png': 'image/png', '.wav': 'audio/wav', '.svg': 'image/svg+xml' };
 
+TYPES['.webp'] = 'image/webp';
+TYPES['.woff2'] = 'font/woff2';
+
 http.createServer(async (req, res) => {
   try {
     const url = new URL(req.url, 'http://x');

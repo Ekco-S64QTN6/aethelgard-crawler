@@ -1,6 +1,8 @@
 # CLAUDE.md: Aethelgard Crawler handoff notes
 
-A browser blobber (HTML5 canvas, ES modules, no runtime dependencies) set in Kaiacord's Aethelgard.
+A dungeon crawler (HTML5 canvas and ES modules) set in Kaiacord's Aethelgard.
+Use `./play.py` for the standalone Linux window or `npm start` for the web version.
+Build the Windows x64 installer with `npm ci` and `npm run dist:win`. The output stays in `release/`.
 Read `README.md` (what and how), then `docs/DESIGN.md` (lore mapping, Ley-Bleed, balance choices).
 
 ## Ground rules
@@ -8,19 +10,23 @@ Read `README.md` (what and how), then `docs/DESIGN.md` (lore mapping, Ley-Bleed,
   importers refuse a source inside this project and only read. Nothing at run time references them.
 * `assets/imported/` is commercial game data (decoded by Dungeon Hack+ from the user's copies):
   git-ignored, local use only. Never commit or publish it.
-* Verify with evidence: `npm test` (17 tests: all 80 levels solvable for several seeds, rules,
+* Verify with evidence: `npm test` (all 80 levels solvable for several seeds, rules,
   autopilot that plays floors through their puzzles, renderer raycast) and screenshots via
   `tools/shoot.sh OUT.png 'demo=1&L=20&px=..&py=..&pd=..&classic=1&ui=inv'`.
+  Run `npm run test:desktop` for the GTK launch and save round trip in a temporary profile.
 * Run Python with `python3 -I`. Data and generated assets are committed build products: regenerate
   them with the npm scripts, don't hand-edit `data/*.json`.
 
 ## Code map
+* `play.py` hosts local resources on `aethelgard://game` in GTK 3 and WebKitGTK 4.1.
+  `windows/main.cjs` hosts the same game in Electron. Keep the scheme, host, application ID
+  and original slot-one key stable so earlier campaigns remain accessible.
 * `src/engine/grid.js`: `Level` (tiles 0 open / 1 wall, `cells` map of features, `faces` map of wall
   objects, monsters, `seen`, `ley`). Directions 0 N, 1 E, 2 S, 3 W. A face key `x,y,d` is the side of
   solid block (x,y) facing d, i.e. seen from (x+DX[d], y+DY[d]). `passable()` is the collision check.
 * `src/engine/movement.js`: `Mover` grid pose + animated camera (`cx, cy, ca`; angle 0 = north,
   forward = (sin a, -cos a)). Steps commit the grid pose immediately; the camera catches up.
-* `src/engine/renderer.js`: software renderer into a 320x200 Uint32 buffer + depth buffer. Eye sits
+* `src/engine/renderer.js`: software renderer into a Uint32 buffer + depth buffer (480x300 in the browser). Eye sits
   `CAM_BACK` (0.4) behind the block centre with the horizon at 42% height so the party's own square
   is visible; `MAX_DIST` keeps the field at `VIEW_DEPTH` = 4 blocks. `pick()` is the click raycast
   (sprites, faces, doors/gates, stairs, floor) and must stay in sync with `render()`.
@@ -31,6 +37,7 @@ Read `README.md` (what and how), then `docs/DESIGN.md` (lore mapping, Ley-Bleed,
 * `src/game/{party,combat,magic,monsters,items}.js`: Kaiacord-derived rules. `save.js`: levels are
   rebuilt from the seed then patched with saved tiles/cells/faces/monsters.
 * `src/ui/`: DOM UI (`hud.js` party grid + log, `screens.js` overlays, `town.js` Oakhaven).
+* `assets/art/`: illustrated sheets mapped by `src/engine/assets.js`, `src/engine/bestiary.js` and `src/ui/dom.js`. See `docs/ART.md`.
 * `tools/import_kaiacord.py` (+ `name_scrub.json`: renames franchise names; `FAMILY_RULES` /
   `FAMILY_OVERRIDES` pick each monster's sprite family), `tools/gen_assets.py`,
   `tools/import_dhplus.py` (theme → DH+ wallset/backdrop table, family → sprite lists, sfx map).
@@ -41,5 +48,5 @@ Read `README.md` (what and how), then `docs/DESIGN.md` (lore mapping, Ley-Bleed,
 * Gates/doors animate `open` toward `target`; logic checks `open < 1` for blocking.
 * Classic backdrops replace floor/ceiling casting; plates/pits are still cast over them.
 * Balance knobs: `scaleFor`, `dmgScale`, guardian DEF in `monsters.js`; spell risk in `magic.js`.
-  A quick sim: copy the autopilot from `tests/game.test.mjs`, drop `godMode`, add potion use and
-  resting (fresh parties clear the ruins at level 3 and reach Spine 7 at level 5 on most seeds).
+  Run `npm run descent -- 7 42` or `npm run descent -- --guard 7 42` to exercise the campaign
+  with ordinary rolled heroes. The route, limits and sample results are in `docs/REVIEW.md`.

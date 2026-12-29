@@ -4,6 +4,12 @@
 import { itemDef, isStackable, canEquip, weaponReach } from './items.js';
 
 export const BASE_CLASSES = ['Warrior', 'Ranger', 'Mage', 'Rogue', 'Cleric'];
+export const DEFAULT_PARTY = [
+  { name: 'Brannoc', race: 'Dwarf', cls: 'Warrior' },
+  { name: 'Edda', race: 'Human', cls: 'Cleric' },
+  { name: 'Sylith', race: 'Silvani', cls: 'Ranger' },
+  { name: 'Ilvane', race: 'Veiled', cls: 'Mage' },
+];
 export const PACK_SLOTS = 16;
 export const SLOTS = ['weapon', 'armor', 'head', 'boots', 'accessory'];
 
@@ -221,19 +227,49 @@ export function packHas(c, key) {
   return c.pack.some((p) => p && p.key === key);
 }
 
+// Work on copies so a full pack cannot swallow ingredients or half a kit.
+export function exchangeItems(party, ingredients, results) {
+  const copies = party.map(c => ({ pack: c.pack.map(it => it && { ...it }) }));
+  for (const key of ingredients) if (!copies.some(c => removeFromPack(c, key))) return false;
+  for (const key of results) if (!copies.some(c => addToPack(c, key))) return false;
+  party.forEach((c, i) => { c.pack = copies[i].pack; });
+  return true;
+}
+
 // Equip from the pack (swapping out whatever was worn). Returns an error string or null.
-export function equipFromPack(c, idx, data) {
-  const it = c.pack[idx];
+export function equipFromPack(c, idx, data, owner = c) {
+  const it = owner.pack[idx];
   if (!it) return 'Nothing there.';
   const d = itemDef(it.key);
   if (!d || !SLOTS.includes(d.slot)) return `${d ? d.name : it.key} can't be worn.`;
   if (!canEquip(c, it.key)) return `${c.name} (${klass(c)}) can't use ${d.name}.`;
   const old = c.equip[d.slot];
   c.equip[d.slot] = it.key;
-  c.pack[idx] = old ? { key: old, n: 1 } : null;
+  owner.pack[idx] = old ? { key: old, n: 1 } : null;
   c.hp = Math.min(c.hp, maxHp(c, data));
   c.mp = Math.min(c.mp, maxMp(c));
   return null;
+}
+
+// Compare the actual capped hero stats, including changes to attributes,
+// without changing the original character, their health or their pack.
+export function compareGear(c, key, data) {
+  if (!canEquip(c, key)) return null;
+  const slot = itemDef(key).slot;
+  const next = { ...c, equip: { ...c.equip, [slot]: key } };
+  const stats = p => {
+    const w = p.equip.weapon && itemDef(p.equip.weapon);
+    const bonus = (w?.damage_bonus || 0) + mod(effStat(p, attackStat(p, data)));
+    return {
+      ATK: attackMod(p, data), DEF: defense(p, data), HP: maxHp(p, data), MP: maxMp(p),
+      'Max hit': Math.max(1, (w?.damage_die || 4) + bonus), Swing: attackCooldown(p),
+    };
+  };
+  const before = stats(c), after = stats(next);
+  return Object.keys(before).flatMap(name => {
+    const delta = Number((after[name] - before[name]).toFixed(2));
+    return delta ? [{ name, delta }] : [];
+  });
 }
 
 export function unequip(c, slot, data) {
@@ -242,5 +278,6 @@ export function unequip(c, slot, data) {
   if (!addToPack(c, key, 1)) return 'Pack is full.';
   c.equip[slot] = null;
   c.hp = Math.min(c.hp, maxHp(c, data));
+  c.mp = Math.min(c.mp, maxMp(c));
   return null;
 }

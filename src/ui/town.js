@@ -1,10 +1,10 @@
 // Oakhaven: the hub between descents. Services and NPCs from Kaiacord's !rpg
 // (world.py LOCATION_DATA, npc_registry, quest_registry, alchemy, Hemlock's stock).
+import { icon } from './icons.js';
 import { h, $ } from './dom.js';
 import { itemDef, itemKind, describeItem } from '../game/items.js';
-import { maxHp, maxMp, addToPack, removeFromPack, packHas, mod, gainXp } from '../game/party.js';
+import { maxHp, maxMp, addToPack, removeFromPack, packHas, mod, gainXp, exchangeItems } from '../game/party.js';
 import { RUINS_FLOORS } from '../game/levelgen.js';
-import { saveToStorage } from '../game/save.js';
 
 const TALKABLE = { elara: 'Elder Elara', hemlock: 'Old Man Hemlock', barkeep: 'Mira', hooded_figure: 'The Hooded Figure', guard: 'Watchtower Guard', maren: 'Sister Maren', bard: 'Caelindra' };
 
@@ -14,6 +14,9 @@ export class Town {
     this.ui = ui;
     this.root = $('#town');
     this.place = 'square';
+    this.root.addEventListener('click', () => {
+      if (this.g.mode === 'town') this.g.emit('save');
+    });
     this.spawnable = null;
   }
 
@@ -47,8 +50,13 @@ export class Town {
     });
   }
 
+  visit(place) {
+    this.place = place;
+    this.render();
+    this.root.scrollTop = 0;
+  }
+
   render() {
-    const g = this.g;
     const places = [
       ['square', 'Town Square', 'The muddy square. The Tricklebrook gurgles under the bridge planks.'],
       ['hearth', 'The Stone Hearth', 'Rest, drink, rumours. Mira, Caelindra, and the corner table.'],
@@ -57,11 +65,19 @@ export class Town {
       ['hut', "Sister Maren's Hut", 'Alchemy from what you carry.'],
       ['elara', 'Elder Elara', 'Quests, and things she will not say.'],
       ['tower', 'The Watchtower', 'The guard keeps his eyes on the treeline.'],
-      ['descend', 'The Aeridor Ruins', 'Go down.'],
+      ['descend', 'The Aeridor Ruins', 'Descend into the Shattered Spires or ride the Resonance Lift.'],
     ];
-    const nav = h('div', { class: 'grid-btns', style: { marginBottom: '16px' } },
-      ...places.map(([id, name, sub]) => h('button', { class: this.place === id ? 'on' : '', style: this.place === id ? { borderColor: 'var(--gold)' } : {}, onclick: () => { this.place = id; this.render(); } }, name, h('small', {}, sub))));
-    this.root.replaceChildren(h('h2', {}, 'Oakhaven'), nav, this[`p_${this.place}`]());
+    const current = places.find(([id]) => id === this.place);
+    const square = this.place === 'square';
+    const banner = h('div', { class: 'panorama' },
+      h('h2', {}, current[1]), square ? null : h('button', { onclick: () => this.visit('square') }, '‹ Town Square'));
+    const nav = h('nav', { class: 'locations' },
+      ...places.slice(1).map(([id, name, sub]) => h('button', {
+        class: id === 'descend' ? 'ruins' : '', onclick: () => this.visit(id),
+      }, icon(id), h('span', {}, name, h('small', {}, sub)))));
+    this.root.classList.toggle('square', square);
+    this.root.replaceChildren(banner, h('div', { class: 'town-content' },
+      square ? nav : null, this[`p_${this.place}`]()));
   }
 
   talk(id) {
@@ -78,7 +94,7 @@ export class Town {
       const others = q.tasks.filter((x) => x !== t && !x.startsWith('talk_'));
       if (others.every((x) => st.done.includes(x))) {
         st.done.push(t);
-        if (q.tasks.every((x) => st.done.includes(x))) g.completeQuest(qid);
+        if (q.tasks.every((x) => st.done.includes(x)) && !g.completeQuest(qid)) st.done.pop();
       }
     }
     return h('div', { class: 'card', style: { marginTop: '10px' } },
@@ -91,10 +107,8 @@ export class Town {
   }
 
   p_square() {
-    const D = this.g.data, L = D.lore.locations.oakhaven || {};
-    return h('div', {}, h('p', { class: 'lore' }, L.description || 'Oakhaven, population about two hundred.'),
-      h('p', { class: 'lore' }, 'The Notice Board: REWARD 40 gold for proof of the bog creature\'s death (see Elder Elara). MISSING: three sheep from Aldric\'s farm, east pasture. The Garrison has withdrawn. Travel in groups.'),
-      h('p', { class: 'muted' }, `Deepest reached: ${this.g.deepest ? this.g.levelInfo(this.g.deepest).name : 'nowhere yet'}.`));
+    return h('div', { class: 'notice' }, h('h3', {}, 'Notice board'),
+      h('div', { class: 'lore' }, 'Three sheep missing from Aldric’s east pasture. The Garrison has withdrawn. Travel in groups.'));
   }
 
   p_hearth() {
@@ -157,8 +171,8 @@ export class Town {
   checkSymbol() {
     const g = this.g;
     if (g.flags.flame && g.flags.altar && !g.flags.symbolGiven) {
+      if (!g.addItemToParty('symbol_of_the_silent_ones')) return g.log('Make room in a pack and examine the altar again.', 'bad');
       g.flags.symbolGiven = true;
-      g.addItemToParty('symbol_of_the_silent_ones');
       g.log('Flame and altar: the same pattern. You understand the three-flame seal. (Symbol of the Silent Ones: opens sealed shrines, silences cracked crystals, steadies casters against the Ley-Bleed.)', 'good');
     }
   }
@@ -168,12 +182,11 @@ export class Town {
     const have = (k) => g.party.some((c) => packHas(c, k));
     const recipes = Object.entries(D.items.alchemy.recipes);
     return h('div', {}, h('p', { class: 'lore' }, 'A lean-to behind the shrine, thick with drying herbs. Her ledger has margin notes in an older, shakier hand.'),
-      ...this.npcButtons(['maren']),
+      ...this.npcButtons(['maren']), this.questBoard('maren'),
       h('div', { class: 'grid-btns', style: { marginTop: '10px' } }, ...recipes.map(([id, r]) => {
         const ok = r.ingredients.every(have);
         return h('button', { disabled: !ok, onclick: () => {
-          for (const k of r.ingredients) { const c = g.party.find((p) => packHas(p, k)); removeFromPack(c, k, 1); }
-          g.addItemToParty(r.result);
+          if (!exchangeItems(g.party, r.ingredients, [r.result])) return g.log('Make room for the brew first.', 'bad');
           g.log(`Brewed ${itemDef(r.result)?.name || r.name}.`, 'good'); this.render();
         } }, r.name, h('small', {}, r.ingredients.map((k) => `${have(k) ? '✓' : '○'} ${itemDef(k)?.name || k}`).join(' + ')), h('small', {}, r.description));
       })));
@@ -205,7 +218,7 @@ export class Town {
     const g = this.g;
     const stops = g.liftStops();
     return h('div', {}, h('p', { class: 'lore' }, 'Two days east through the Whisperwood, the Aeridor Ruins. Stone older than memory. The ground hums. Beneath them, the white spires lie toppled in the dark, and below the spires the Ironvein Deep goes down into the Spine of the World.'),
-      h('div', { class: 'grid-btns' }, ...stops.map((L) => h('button', { onclick: () => { saveToStorage(g); this.hide(); g.enterLevel(L, 'up'); } },
+      h('div', { class: 'grid-btns' }, ...stops.map((L) => h('button', { class: 'primary', onclick: () => g.enterLevel(L, 'up') },
         L === 1 ? 'Enter the Shattered Spires' : `Resonance Lift: ${g.levelInfo(L).name}`,
         h('small', {}, L === 1 ? 'The ruins, from the top.' : 'The lift stops at every fifth floor you have reached.')))));
   }

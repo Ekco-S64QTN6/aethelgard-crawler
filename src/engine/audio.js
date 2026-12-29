@@ -18,8 +18,9 @@ export class Audio {
       if (!AC) return;
       this.ctx = new AC();
       this.master = this.ctx.createGain();
-      this.master.gain.value = this.volume;
+      this.master.gain.value = this.muted ? 0 : this.volume;
       this.master.connect(this.ctx.destination);
+      if (this.theme) this.setAmbient(this.theme);
     }
     if (this.ctx.state === 'suspended') this.ctx.resume();
   }
@@ -48,12 +49,14 @@ export class Audio {
   }
 
   async setAmbient(theme) {
+    const token = this.ambientToken = Symbol();
+    this.theme = theme;
     if (!this.ctx) return;
     if (this.ambient) { const a = this.ambient; a.g.gain.setTargetAtTime(0, this.ctx.currentTime, 0.4); setTimeout(() => a.s.stop(), 1500); this.ambient = null; }
     if (!theme || this.muted) return;
     const src = this.sfxMap['amb_' + theme];
     const buf = src && await this.buffer(src);
-    if (!buf) return;
+    if (!buf || this.ambientToken !== token || this.muted) return;
     const s = this.ctx.createBufferSource();
     s.buffer = buf;
     s.loop = true;
@@ -68,6 +71,7 @@ export class Audio {
   toggleMute() {
     this.muted = !this.muted;
     if (this.master) this.master.gain.value = this.muted ? 0 : this.volume;
+    if (!this.muted && this.theme && !this.ambient) this.setAmbient(this.theme);
     return this.muted;
   }
 }

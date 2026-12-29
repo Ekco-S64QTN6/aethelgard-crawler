@@ -9,3 +9,6 @@ __pycache__/
 *.log
 .DS_Store
 Thumbs.db
+
+# Local Windows setup and unpacked game
+/release/

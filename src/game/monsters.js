@@ -40,7 +40,7 @@ export function makeMonster(data, key, x, y, depth, opts = {}) {
   const h = hashStr(key);
   const hue = (h % 360) / 360;
   return {
-    id: nextId++, key, name: opts.name || base.name, base, desc: base.desc,
+    id: nextId++, key, name: (opts.name || base.name).trim(), base, desc: base.desc,
     tier: base.tier, family: base.family,
     hp, maxHp: hp, atk, def,
     dmgScale: Math.min(1, 0.45 + depth * 0.035), // tier damage dice reach full strength ~16 levels down
@@ -92,6 +92,48 @@ export function isNatural(mon) {
   return !['undead', 'construct', 'elemental', 'demon', 'horror'].includes(mon.family);
 }
 
+// Awakened stair guardians answer ranged attacks along clear corridors.
+// Use the same line of sight for the warning, resting and the actual hit.
+export function canStrike(level, m, party) {
+  const dx = party.x - m.x, dy = party.y - m.y;
+  const distance = Math.abs(dx) + Math.abs(dy);
+  if (distance === 1) return true;
+  if (!m.guardian || !m.awake || (dx && dy) || distance < 2 || distance > 3) return false;
+  for (let i = 1; i < distance; i++) {
+    const x = m.x + i * Math.sign(dx), y = m.y + i * Math.sign(dy);
+    if (!level.passable(x, y) || level.cell(x, y)?.stairs) return false;
+  }
+  return true;
+}
+
+// Special attacks commit to one square. The wind-up keeps counting down
+// after a dodge, so returning to that square too soon is still dangerous.
+const VENOM = { name: 'Venom', color: '#a9ef50', condition: 'poisoned', duration: 6,
+  detail: 'Poisons one hero for six seconds. An antidote stops the damage.' };
+const DRAIN = { name: 'Life drain', color: '#df79ff', drain: true,
+  detail: 'Recovers a third of the health it steals from one hero.' };
+const WITHER = { name: 'Wither', color: '#a688ff', condition: 'weakened', duration: 5,
+  detail: 'Halves one hero’s attack bonus for five seconds.' };
+const BREATH = { name: 'Breath', color: '#62eaff', targets: 'rank', power: 0.6,
+  detail: 'Sweeps across both heroes on the side facing the creature.' };
+const CRUSH = { name: 'Crush', color: '#ff9142', power: 1.25,
+  detail: 'Strikes one hero for 25% more damage.' };
+const PULSE = { name: 'Heartpulse', color: '#ff3767', targets: 'party', power: 0.33,
+  detail: 'Strikes all four heroes. Below half health the Heart pulses every other attack.' };
+
+export function specialAttack(m) {
+  if (m.key === 'the_mountain_heart') return PULSE;
+  if (m.family === 'insect' || m.family === 'plant' || /snake|viper|serpent/.test(m.key)) return VENOM;
+  if (m.family === 'undead' || m.family === 'ooze') return DRAIN;
+  if (m.family === 'horror' || m.family === 'demon') return WITHER;
+  if (m.family === 'dragon' || m.family === 'elemental') return BREATH;
+  return CRUSH;
+}
+
+export function onTarget(m, p) {
+  return !m.windup || (p.x === m.windup.x && p.y === m.windup.y);
+}
+
 // One AI tick for every monster. `game` supplies party position, level, and
 // the attack callback. Movement uses the same collision check as the party.
 export function updateMonsters(game, dt) {
@@ -102,21 +144,34 @@ export function updateMonsters(game, dt) {
     if (!m.alive) continue;
     m.flash = Math.max(0, m.flash - dt * 4);
     m.attackAnim = Math.max(0, m.attackAnim - dt);
+    if (m.exposed > 0) m.exposed = Math.max(0, m.exposed - dt);
     if (m.held > 0) { m.held -= dt; continue; }
-    m.tAttack -= dt;
     m.tMove -= dt;
     const adx = P.x - m.x, ady = P.y - m.y;
-    const adjacent = Math.abs(adx) + Math.abs(ady) === 1;
-    if (adjacent) {
+    const inRange = canStrike(L, m, P);
+    if (inRange || m.windup) {
+      // Guardians open with a special. Other enemies lead with a quick swing.
+      m.nextSpecial ??= m.guardian || m.boss ? 0 : 1;
+      if (!m.windup && m.nextSpecial === 0) {
+        m.tAttack = Math.max(1.5, m.tAttack);
+        m.windup = { x: P.x, y: P.y, duration: m.tAttack };
+      }
+      m.tAttack -= dt;
       m.awake = true;
-      m.dir = adx === 1 ? 1 : adx === -1 ? 3 : ady === 1 ? 2 : 0;
+      if (onTarget(m, P)) m.dir = adx > 0 ? 1 : adx < 0 ? 3 : ady > 0 ? 2 : 0;
       if (m.tAttack <= 0) {
-        m.tAttack = m.atkCd;
+        m.tAttack = m.atkCd + (m.windup ? 0.6 : 0);
         m.attackAnim = 0.35;
-        game.monsterAttacks(m);
+        game.monsterAttacks(m, inRange);
+        const enraged = m.key === 'the_mountain_heart' && m.hp <= m.maxHp / 2;
+        m.nextSpecial = m.windup ? (enraged ? 1 : 2) : m.nextSpecial - 1;
+        m.windup = null;
+        if (game.mode !== 'dungeon') return;
       }
       continue;
     }
+    // Give the player a visible wind-up instead of a hit on first contact.
+    m.tAttack = Math.max(0.7, m.tAttack - dt);
     if (m.guard || m.guardian) continue; // guards hold their room
     if (m.tMove > 0) continue;
     m.tMove = m.moveCd;

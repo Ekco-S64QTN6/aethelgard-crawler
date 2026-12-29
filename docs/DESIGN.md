@@ -55,7 +55,29 @@ are eased for a party that levels on the way down, all in `src/game/monsters.js`
 - stair guardians keep Kaiacord's HP floor and Resonance Ward (5% per 15 floors, 25% at 75-77) but
   their DEF tops out at 22 instead of 29.
 
-Resting (R) is new: the dungeon has no Stone Hearth, so the party can camp when nothing hostile is near.
+A held strike cycles through ready heroes against one target. Movement, death, loss of sight and
+opening a panel cancel it. Once alerted, a stair guardian can return fire along a clear line of up to
+three steps. The party can guard for 0.65 seconds once every four seconds to block one frontal hit.
+Flanking attacks still land. Spell damage and healing gain one point per caster level after the first,
+before Ley amplification and class healing bonuses.
+
+Guardians and bosses open with a named attack. Other creatures use one on their second strike.
+The monster commits to the party's square for at least 1.5 seconds. Returning early still leaves
+the party in danger. Dodging or blocking exposes the attacker for 1.5 seconds, during which
+weapons and damaging spells deal 25% more damage. The next attack takes 0.6 seconds longer to
+recover, even on a hit. Two regular strikes separate named attacks.
+
+| Attack | Effect |
+| --- | --- |
+| Crush | Deals 25% extra damage to one hero. |
+| Breath | Rolls a hit against each hero in the facing rank or column at 60% power. |
+| Venom | Poisons one hero for six seconds. Every two seconds the victim loses 2.5% of max HP rounded up, down to a minimum of 1 HP. |
+| Life drain | Restores a third of the HP stolen from a hero, rounded up. |
+| Wither | Halves a hero's attack bonus for five seconds. |
+| Heartpulse | The Mountain Heart rolls against the entire party at 33% power. At half health or less it follows each pulse with just one regular strike before the next pulse. |
+
+Resting (R) advances time at four times normal speed while nothing hostile is near. Monsters still
+take their usual steps, buffs run down, and an approaching threat interrupts camp immediately.
 Blackout is Kaiacord's: lose 10% XP and 5% gold, wake at the Shrine.
 
 ## Levels

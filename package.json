@@ -6,9 +6,19 @@
   "description": "A first-person grid dungeon crawler set in Aethelgard.",
   "scripts": {
     "start": "node tools/serve.mjs",
+    "desktop": "/usr/bin/python3 -I play.py",
+    "install:desktop": "/usr/bin/python3 -I play.py --install",
+    "descent": "node tools/descent.mjs",
     "test": "node --test tests/",
+    "test:desktop": "/usr/bin/python3 -I tests/desktop.py",
     "data": "python3 -I tools/import_kaiacord.py",
     "assets": "python3 -I tools/gen_assets.py",
-    "classic": "python3 -I tools/import_dhplus.py"
-  }
+    "classic": "python3 -I tools/import_dhplus.py",
+    "dist:win": "electron-builder --config electron-builder.cjs --win --x64 --publish never"
+  },
+  "devDependencies": {
+    "electron-builder": "26.18.0"
+  },
+  "main": "windows/main.cjs",
+  "author": "Aethelgard Crawler contributors"
 }

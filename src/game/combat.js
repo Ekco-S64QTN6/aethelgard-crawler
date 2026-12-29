@@ -12,6 +12,12 @@ export function undeadCheck(mon, data) {
   return isUndead(mon, data.classes.undead_names.map((n) => n.replace(/_/g, ' ')));
 }
 
+// Shared by weapons, single-target spells and area spells.
+export function damageAfterWard(mon, dmg) {
+  const ward = 1 - (mon.ward || 0) / 100;
+  return Math.max(1, Math.round(dmg * ward * (mon.exposed > 0 ? 1.25 : 1)));
+}
+
 export function resolvePlayerHit(c, mon, data, rng, { bonusDmg = 0 } = {}) {
   const undead = undeadCheck(mon, data);
   const am = attackMod(c, data, { vsUndead: undead });
@@ -41,14 +47,13 @@ export function resolvePlayerHit(c, mon, data, rng, { bonusDmg = 0 } = {}) {
   }
   // Weapon proc (T3+ weapons)
   if (w?.proc && rng.next() < pChance) { dmg += rng.d(w.proc.die); res.procs.push(w.proc.name); }
-  dmg = Math.max(1, dmg);
-  if (mon.ward) dmg = Math.max(1, Math.round(dmg * (1 - mon.ward / 100))); // Resonance Ward
+  dmg = damageAfterWard(mon, dmg);
   if (b.lifesteal_pct) res.heal += Math.max(1, Math.floor(dmg * b.lifesteal_pct));
   res.dmg = dmg;
   return res;
 }
 
-export function resolveMonsterHit(mon, c, data, rng) {
+export function resolveMonsterHit(mon, c, data, rng, power = 1) {
   const raw = rng.d(20);
   const def = defense(c, data);
   const res = { raw, hit: false, crit: false, dmg: 0 };
@@ -58,16 +63,17 @@ export function resolveMonsterHit(mon, c, data, rng) {
   const [n, s] = data.combat.tier_damage[mon.tier] || [1, 6];
   let dmg = 0;
   for (let i = 0; i < n; i++) dmg += res.crit ? s : rng.d(s);
-  dmg = Math.max(1, Math.round((dmg + Math.floor(mon.atk / 2)) * (mon.dmgScale ?? 1)));
+  dmg = Math.max(1, Math.round((dmg + Math.floor(mon.atk / 2)) * (mon.dmgScale ?? 1) * power));
   if (buff(c, 'tree_memory') && isNatural(mon)) dmg = Math.max(0, dmg - 2);
   res.dmg = dmg;
   return res;
 }
 
-// Which party slot a monster at (mx, my) strikes, given the party's facing:
+// Which party slots a monster at (mx, my) can strike, given the party's facing:
 // front rank (0, 1) from ahead, back rank (2, 3) from behind, a flank column
 // from the sides. Dead or missing members are skipped.
-export function targetSlot(party, partyX, partyY, dir, mx, my, rng) {
+export function targetSlots(party, partyX, partyY, dir, mx, my, rng, targets) {
+  if (targets === 'party') return party.map((_, i) => i).filter(i => party[i].alive);
   const fdx = [0, 1, 0, -1][dir], fdy = [-1, 0, 1, 0][dir];
   const rx = -fdy, ry = fdx; // right-hand vector
   const ahead = (mx - partyX) * fdx + (my - partyY) * fdy;
@@ -79,7 +85,7 @@ export function targetSlot(party, partyX, partyY, dir, mx, my, rng) {
   else order = [[0, 2], [1, 3]];
   for (const group of order) {
     const alive = group.filter((i) => party[i] && party[i].alive);
-    if (alive.length) return alive[rng.int(alive.length)];
+    if (alive.length) return targets === 'rank' ? alive : [alive[rng.int(alive.length)]];
   }
-  return -1;
+  return [];
 }

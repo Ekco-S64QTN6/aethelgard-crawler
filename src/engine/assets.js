@@ -44,6 +44,71 @@ export class Assets {
   }
 
   t(src) { return this.tex.get(src); }
+
+  icon(kind, manifest) {
+    const icon = !manifest.classic && this.art?.treasures?.[ICONS.indexOf(kind)];
+    return icon || this.t(this.iconPath(kind, manifest));
+  }
+
+  iconPath(kind, manifest) {
+    const fallback = { mace: 'weapon', bandage: 'herb' };
+    return manifest.icons[kind] || manifest.icons[fallback[kind]] || manifest.icons.bag;
+  }
+
+  iconUrl(kind, manifest) {
+    return this.icon(kind, manifest)?.url || BASE + this.iconPath(kind, manifest);
+  }
+
+  // Decode the illustrated sheets once. Keep the procedural textures in
+  // place if a sheet is unavailable, and leave imported packs independent.
+  async loadArt() {
+    if (this.art) return this.art;
+    this.art = {};
+    const sheets = { masonry: [4, 4, 144], paving: [3, 2, 144], creatures: [4, 4, 112],
+      bestiary: [4, 4, 112],
+      thresholds: [3, 2, 144], treasures: [5, 4, 48] };
+    await Promise.all(Object.entries(sheets).map(async ([name, [cols, rows, size]]) => {
+      try {
+        const img = await loadImage(`art/${name}.webp`);
+        const w = img.width / cols, h = img.height / rows;
+        const cv = document.createElement('canvas');
+        cv.width = cv.height = size;
+        const ctx = cv.getContext('2d', { willReadFrequently: true });
+        ctx.imageSmoothingQuality = 'high';
+        this.art[name] = Array.from({ length: cols * rows }, (_, i) => {
+          ctx.clearRect(0, 0, cv.width, cv.height);
+          const pad = name === 'creatures' || name === 'bestiary' ? 1 : 3;
+          // Sconces and crystals are decals occupying part of a wall.
+          const inset = name === 'creatures' && i >= 14 ? (i === 14 ? 25 : 20) : 0;
+          // The second sheet's rows have slightly different baselines.
+          const row = Math.floor(i / cols);
+          const edges = name === 'bestiary' ? [0, 302, 624, 924, img.height] : null;
+          const sy = edges ? edges[row] : row * h;
+          const sh = edges ? edges[row + 1] - sy : h;
+          ctx.drawImage(img, i % cols * w + pad, sy + pad, w - pad * 2, sh - pad * 2,
+            inset, inset, cv.width - 2 * inset, cv.height - 2 * inset);
+          const px = new Uint32Array(ctx.getImageData(0, 0, size, size).data.buffer);
+          return { w: size, h: size, px, url: name === 'treasures' ? cv.toDataURL() : null };
+        });
+      } catch (e) { console.warn(e.message); }
+    }));
+    return this.art;
+  }
+}
+
+const FAMILIES = ['undead', 'construct', 'beast', 'ooze', 'dragon', 'elemental', 'demon', 'insect', 'plant', 'horror', 'giant', 'humanoid'];
+const ICONS = ['weapon', 'bow', 'staff', 'armor', 'head', 'boots', 'accessory', 'potion', 'ether', 'elixir',
+  'herb', 'gem', 'key', 'page', 'shard', 'torch', 'coin', 'bag', 'bandage', 'mace'];
+const SURFACES = {
+  aeridor: [[0, 1, 2, 3], 0, 1], tunnels: [[4, 5], 2, 2], bones: [[6, 7], 3, 0],
+  forge: [[8, 9], 4, 4], deep: [[10, 11], 5, 5], heart: [[12, 13], 2, 5],
+};
+
+export function illustratedSprites(assets, manifest) {
+  const sheet = assets.art?.creatures;
+  if (!sheet || manifest.classic) return;
+  FAMILIES.forEach((family, i) => { manifest.monsterVariants[family][0].sprite = sheet[i]; });
+  manifest.chests = sheet.slice(12, 14);
 }
 
 // Resolve the active manifest: generated, optionally overlaid with classic.
@@ -52,6 +117,7 @@ export function resolveManifest({ gen, classic }, useClassic) {
   m.monsterVariants = Object.fromEntries(Object.entries(gen.monsters).map(([f, src]) => [f, [{ front: src, attack: src }]]));
   m.packName = 'Original';
   if (!useClassic || !classic) return m;
+  m.classic = true;
   m.packName = 'Classic (Dungeon Hack+)';
   for (const [t, v] of Object.entries(classic.themes || {})) Object.assign(m.themes[t], v);
   Object.assign(m.decor, classic.decor || {});
@@ -78,8 +144,26 @@ export function themeTextures(assets, m, theme) {
   for (const [k, v] of Object.entries(m.decor)) decor[k] = T(v);
   const doors = {};
   for (const [k, v] of Object.entries(m.doors)) doors[k] = T(v);
+  const { masonry, paving, creatures, thresholds } = (!m.classic && assets.art) || {};
+  const [indices, floor, ceiling] = SURFACES[theme];
+  let floorTex = paving?.[floor], ceilTex = paving?.[ceiling];
+  if (thresholds) {
+    [decor.stairs_up, decor.stairs_down, doors.door_iron] = thresholds;
+    if (theme === 'tunnels') ceilTex = thresholds[3];
+    if (theme === 'bones') ceilTex = thresholds[5];
+    if (theme === 'heart') floorTex = thresholds[4];
+  }
+  if (masonry) {
+    doors.door_aeridor = masonry[14];
+    doors.door_wood = masonry[15];
+  }
+  if (creatures) {
+    decor.sconce = creatures[14];
+    decor.crystal = creatures[15];
+  }
   return {
-    wall: T(th.wall), floor: T(th.floor), ceil: T(th.ceil), backdrop: th.backdrop ? T(th.backdrop) : null,
+    wall: T(th.wall), walls: masonry && indices.map((i) => masonry[i]),
+    floor: floorTex || T(th.floor), ceil: ceilTex || T(th.ceil), backdrop: th.backdrop ? T(th.backdrop) : null,
     fog: th.fog || [0, 0, 0], doors, decor, plate: T(m.floor_decor.plate), pit: T(m.floor_decor.pit),
   };
 }
