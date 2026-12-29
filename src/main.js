@@ -63,7 +63,7 @@ class UI {
   // fills the window without bars while pixels stay square.
   fitView() {
     const { clientWidth: w, clientHeight: h } = this.canvas.parentElement;
-    const W = 480, H = w && h ? Math.max(260, Math.min(400, 2 * Math.round(W * h / w / 2))) : 300;
+    const W = 480, H = w && h ? Math.max(200, Math.min(680, 2 * Math.round(W * h / w / 2))) : 300;
     if (this.renderer?.H === H) return;
     const old = this.renderer;
     this.canvas.width = W;
