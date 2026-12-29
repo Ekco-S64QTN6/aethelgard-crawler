@@ -1,22 +1,27 @@
 // Boot, main loop, input, and the bridge from game state to the renderer.
 import { loadData, browserReader } from './game/data.js';
 import { initItems, itemKind } from './game/items.js';
-import { Game } from './game/game.js';
+import { Game, DEATH_TIME, LID_TIME } from './game/game.js';
 import { Renderer } from './engine/renderer.js';
 import { Assets, loadManifests, resolveManifest, manifestSources, themeTextures, illustratedSprites } from './engine/assets.js';
 import { Audio } from './engine/audio.js';
 import { CombatEffects } from './engine/effects.js';
+import { Motes } from './engine/motes.js';
 import { monsterSprite, creatureEffects } from './engine/bestiary.js';
 import { FORWARD, BACK, STRAFE_LEFT, STRAFE_RIGHT } from './engine/movement.js';
 import { Hud } from './ui/hud.js';
 import { Screens } from './ui/screens.js';
 import { Town } from './ui/town.js';
+import { loadPrefs, savePrefs, applyPrefs } from './ui/settings.js';
+import { Tips } from './ui/tips.js';
+import { Gamepad } from './ui/gamepad.js';
 import { saveToStorage } from './game/save.js';
 import { $ } from './ui/dom.js';
 import { ckey } from './engine/grid.js';
 
 const MONSTER_H = { trivial: 0.55, easy: 0.65, medium: 0.75, hard: 0.85, deadly: 0.92, boss: 0.98 };
-const PREF_KEY = 'aethelgard-crawler-prefs';
+// The colour a creature crumbles in (ABGR).
+const EMBERS = { undead: 0xffd8f07a, ooze: 0xff7af0a0, plant: 0xff7af0a0, construct: 0xffffe08c, horror: 0xffff8cc0, demon: 0xff5078ff };
 
 class UI {
   async boot() {
@@ -24,23 +29,25 @@ class UI {
     const data = await loadData(browserReader);
     initItems(data);
     this.manifests = await loadManifests();
-    let prefs = {};
-    try { prefs = JSON.parse(localStorage.getItem(PREF_KEY) || '{}'); } catch { /* private mode */ }
-    this.useClassic = !!prefs.classic && !!this.manifests.classic;
+    const prefs = this.prefs = loadPrefs();
+    applyPrefs(prefs);
+    this.useClassic = prefs.classic && !!this.manifests.classic;
     this.assets = new Assets();
     this.audio = new Audio();
-    this.audio.muted = !!prefs.muted;
+    this.audio.muted = prefs.muted;
+    for (const bus of Object.keys(this.audio.volumes)) this.audio.volumes[bus] = prefs[bus];
     await this.applyManifest();
     this.game = new Game(data);
     this.game.queries = { visibleCells: () => this.renderer.visibleCells };
     this.canvas = $('#view');
-    this.renderer = new Renderer(this.canvas.width, this.canvas.height);
+    this.fitView();
     this.effects = new CombatEffects(this.game);
-    this.ctx = this.canvas.getContext('2d');
-    this.image = new ImageData(new Uint8ClampedArray(this.renderer.buf.buffer), this.canvas.width, this.canvas.height);
+    this.motes = new Motes();
     this.hud = new Hud(this.game, this);
     this.screens = new Screens(this.game, this);
     this.town = new Town(this.game, this);
+    this.tips = new Tips(this, $('#tip'));
+    this.pad = new Gamepad(this);
     this.wire();
     $('#boot').hidden = true;
     this.screens.title();
@@ -50,6 +57,22 @@ class UI {
     window.__aethelgard = this;
     const q = new URLSearchParams(location.search);
     if (q.get('demo')) await this.demo(q);
+  }
+
+  // The view is 480 pixels wide and as tall as its frame allows, so the picture
+  // fills the window without bars while pixels stay square.
+  fitView() {
+    const { clientWidth: w, clientHeight: h } = this.canvas.parentElement;
+    const W = 480, H = w && h ? Math.max(260, Math.min(400, 2 * Math.round(W * h / w / 2))) : 300;
+    if (this.renderer?.H === H) return;
+    const old = this.renderer;
+    this.canvas.width = W;
+    this.canvas.height = H;
+    this.ctx = this.canvas.getContext('2d');
+    this.renderer = new Renderer(W, H);
+    this.image = new ImageData(new Uint8ClampedArray(this.renderer.buf.buffer), W, H);
+    if (old?.textures) this.renderer.setTextures(old.textures);
+    this.floorMap = null;   // repaint, also behind an open panel
   }
 
   // ?demo=1&seed=7&L=5&script=ffrf&ui=map&classic=1: a scripted start used for
@@ -73,6 +96,11 @@ class UI {
     if (L) {
       g.enterLevel(L, 'up');
       if (q.get('px')) g.mover.place(Number(q.get('px')), Number(q.get('py')), Number(q.get('pd') || 0));
+      if (q.get('at') === 'lift' && g.level.meta.lift) g.mover.place(g.level.meta.lift.x, g.level.meta.lift.y, g.level.meta.lift.dir);
+      if (q.get('at') === 'pit') {
+        const spot = [...g.level.cells].find(([, c]) => c.pit)?.[0].split(',').map(Number);
+        if (spot) { const [x, y, d] = g.level.openNeighbors(...spot)[0]; g.mover.place(x, y, (d + 2) & 3); }
+      }
       if (q.get('god')) for (const c of g.party) { c.baseHp = 9999; c.hp = 9999; }
       for (const ch of q.get('script') || '') {
         const cmd = { f: { move: FORWARD }, b: { move: BACK }, L: { move: STRAFE_LEFT }, R: { move: STRAFE_RIGHT }, l: { turn: -1 }, r: { turn: 1 } }[ch];
@@ -87,6 +115,10 @@ class UI {
     if (ui === 'spells') this.screens.spells(3);
     if (ui === 'title') this.screens.title();
     if (ui === 'create') this.screens.create();
+    if (ui === 'settings') this.screens.settings();
+    if (ui === 'lift') this.screens.lift();
+    if (ui === 'chronicle') this.screens.codex('chronicle');
+    if (ui === 'victory') g.victory();
     if (q.get('town')) { this.town.place = q.get('town'); this.town.render(); }
   }
 
@@ -107,8 +139,9 @@ class UI {
   }
 
   savePreferences() {
-    const prefs = { classic: this.useClassic, muted: this.audio.muted };
-    try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { /* private mode */ }
+    this.prefs.classic = this.useClassic;
+    this.prefs.muted = this.audio.muted;
+    savePrefs(this.prefs);
   }
 
   toggleMute() {
@@ -119,13 +152,14 @@ class UI {
 
   saveOnClose() {
     const g = this.game;
-    if (g.demo || !['town', 'dungeon'].includes(g.mode) || ['title', 'parties', 'create', 'help-title'].includes(this.screens.current)) return true;
+    if (g.demo || !g.party.length || g.mode === 'title' || ['title', 'parties', 'create', 'help-title', 'settings-title'].includes(this.screens.current)) return true;
     return saveToStorage(g);
   }
 
   setTheme(theme) {
     if (!this.themeCache.has(theme)) this.themeCache.set(theme, themeTextures(this.assets, this.manifest, theme));
     this.renderer.setTextures(this.themeCache.get(theme));
+    this.motes.setTheme(theme);
     this.theme = theme;
   }
 
@@ -137,13 +171,14 @@ class UI {
 
   wire() {
     const g = this.game;
-    g.on('sfx', (n) => this.audio.play(n));
+    g.on('sfx', (n, at, opts) => this.audio.play(n, { at, listener: g.mover, ...opts, vol: opts?.tread ? 0.5 : 1 }));
     g.on('ambient', (t) => this.audio.setAmbient(t));
     g.on('save', () => {
       if (!g.demo && !saveToStorage(g)) g.log('Autosave failed. Use Menu → Export save file to keep your progress.', 'bad');
     });
     g.on('hand', () => this.updateCursor());
     g.on('inventory', i => this.screens.inventory(i));
+    g.on('lift', () => this.screens.lift());
     g.on('reset', () => {
       $('#log').replaceChildren();
       this.screens.invChar = 0;
@@ -151,6 +186,10 @@ class UI {
     });
     g.on('mode', (m) => {
       $('#app').dataset.mode = m;
+      this.tips.reset();
+      this.danger = 0;
+      this.audio.setScene(m === 'dungeon' ? g.level.meta.theme : m === 'blackout' ? null : m);
+      this.audio.setDanger(0);
       if (m === 'town' || m === 'dungeon') {
         const log = $('#log');
         log.scrollTop = log.scrollHeight;
@@ -159,6 +198,7 @@ class UI {
       if (m === 'town') { this.town.place = 'square'; this.town.show(); this.hud.buildParty(); g.emit('save'); }
       if (m === 'dungeon') {
         this.town.hide();
+        this.fitView();
         this.setTheme(g.level.meta.theme);
         this.floorMap = null;
         this.renderer.visibleCells.clear();
@@ -167,6 +207,8 @@ class UI {
       if (m === 'blackout') this.screens.blackout();
       if (m === 'victory') this.screens.victory();
     });
+    // Town hides the canvas; its frame then has the size of the town, not of a view.
+    new ResizeObserver(() => { if (g.mode === 'dungeon') this.fitView(); }).observe(this.canvas.parentElement);
     document.addEventListener('pointerdown', () => this.audio.unlock(), { once: false });
     document.addEventListener('keydown', (e) => this.key(e));
     document.addEventListener('keyup', (e) => { if (e.key === ' ') g.stopStrike(); });
@@ -176,6 +218,7 @@ class UI {
     });
     document.addEventListener('visibilitychange', () => {
       if (document.hidden && !this.screens.current && g.mode === 'dungeon') this.screens.menu();
+      if (document.hidden) this.audio.ctx?.suspend(); else this.audio.ctx?.resume();
     });
     this.canvas.addEventListener('click', (e) => this.clickView(e));
     this.canvas.addEventListener('contextmenu', (e) => e.preventDefault());
@@ -274,6 +317,7 @@ class UI {
     if (low === 'f') g.guard();
     if (low === 'l' && g.mode === 'dungeon') g.listen();
     if (low === 'r') g.toggleRest();
+    if (low === 't') g.travel();
     if (low === 'i') this.tool('inv');
     if (low === 'h') this.tool('kit');
     if (low === 'm') this.tool('map');
@@ -309,44 +353,72 @@ class UI {
     const g = this.game, lv = g.level, M = this.manifest, A = this.assets;
     const out = [];
     for (const m of lv.monsters) {
-      if (!m.alive) continue;
+      if (!m.alive && !(m.dying > 0)) continue;
       const tex = monsterSprite(A, M, m.key, m.family, m.attackAnim > 0, m.variant);
       if (!tex) continue;
       const reduced = this.effects.reduced.matches;
       const { lift, glow } = this.useClassic ? { lift: 0 } : creatureEffects(m, reduced ? 0 : g.time);
-      const lunge = reduced || m.key === 'the_mountain_heart' ? 0 : 0.17 * Math.sin(Math.PI * m.attackAnim / 0.35);
-      out.push({ kind: 'monster', ref: m, x: (m.vx ?? m.x + 0.5) + Math.sign(g.mover.x - m.x) * lunge,
-        y: (m.vy ?? m.y + 0.5) + Math.sign(g.mover.y - m.y) * lunge, tex, lift, glow,
-        h: Math.min(MONSTER_H[m.tier] || 0.8, lift ? 0.85 : 1),
-        tint: this.useClassic && !m.rareDrop ? null : m.tint, flash: m.flash, pickable: true });
+      // Lunge at the party, or rock back from its last blow.
+      const lunge = reduced || m.key === 'the_mountain_heart' ? 0
+        : 0.17 * Math.sin(Math.PI * m.attackAnim / 0.35) - 0.1 * (m.recoil || 0);
+      const x = m.vx ?? m.x + 0.5, y = m.vy ?? m.y + 0.5;
+      const breath = reduced || m.held > 0 ? 0 : Math.sin(g.time * 2.2 + m.id * 1.7);
+      const stride = reduced || lift ? 0 : 0.035 * Math.abs(Math.sin(g.time * 13)) * Math.min(1, Math.hypot(m.x + 0.5 - x, m.y + 0.5 - y) * 5);
+      out.push({ kind: 'monster', ref: m, x: x + Math.sign(g.mover.x - m.x) * lunge,
+        y: y + Math.sign(g.mover.y - m.y) * lunge, tex, lift: lift + stride, glow,
+        h: Math.min(MONSTER_H[m.tier] || 0.8, lift ? 0.85 : 1) * (1 + 0.013 * breath), wScale: 1 - 0.009 * breath,
+        dissolve: m.alive ? 0 : 1 - m.dying / DEATH_TIME, ember: EMBERS[m.family],
+        tint: this.useClassic && !m.rareDrop ? null : m.tint, flash: m.flash, pickable: m.alive });
+      if (!m.alive) continue;
       if (!g.flags.seenMonsters[m.key] && this.renderer.visibleCells.has(ckey(m.x, m.y))) {
         g.flags.seenMonsters[m.key] = true;
         g.log(`${m.name}: ${m.desc}`, 'lore');
       }
     }
+    // Loot lies in a row across the view, on the near side of whatever shares
+    // its square. In the party's own square it lies in the visible front half.
+    const fx = Math.sin(g.mover.ca), fy = -Math.cos(g.mover.ca);
     for (const [k, c] of lv.cells) {
       if (!c.chest && !c.items.length) continue;
       const [x, y] = k.split(',').map(Number);
-      if (c.chest) out.push({ kind: 'chest', cx: x, cy: y, x: x + 0.5, y: y + 0.5,
-        tex: M.chests?.[c.chest.opened ? 1 : 0] || A.t(c.chest.opened ? M.objects.chest_open : M.objects.chest), h: 0.42, pickable: true });
-      // Items in the party's own square lie in its front half, where the eye can see them.
+      const lid = c.chest?.opened && g.lid?.x === x && g.lid.y === y ? g.time - g.lid.at : Infinity;
+      const shown = c.chest && (!c.chest.opened || lid < LID_TIME + DEATH_TIME);
+      if (shown) {
+        const { opened } = c.chest;
+        out.push({ kind: 'chest', cx: x, cy: y, x: x + 0.5, y: y + 0.5, h: 0.42, pickable: !opened, ember: 0xff7ad8ff,
+          dissolve: opened ? Math.max(0, (lid - LID_TIME) / DEATH_TIME) : 0,
+          tex: M.chests?.[opened ? 1 : 0] || A.t(opened ? M.objects.chest_open : M.objects.chest) });
+      }
       const own = x === g.mover.x && y === g.mover.y;
-      const fdx = [0, 1, 0, -1][g.mover.dir], fdy = [-1, 0, 1, 0][g.mover.dir];
-      c.items.slice(-4).forEach((it, i) => {
-        const tex = A.icon(itemKind(it.key), M);
-        const off = [[-0.18, 0.12], [0.18, -0.1], [0.15, 0.2], [-0.15, -0.18]][i];
-        const ix = own ? x + 0.5 + fdx * 0.28 + fdy * off[0] : x + 0.5 + off[0];
-        const iy = own ? y + 0.5 + fdy * 0.28 - fdx * off[0] : y + 0.5 + off[1];
-        out.push({ kind: 'item', ref: it, cx: x, cy: y, x: ix, y: iy, tex, h: 0.2, pickable: true });
+      const items = c.items.slice(-5), n = items.length;
+      items.forEach((it, i) => {
+        const side = (i - (n - 1) / 2) * Math.min(0.24, 0.66 / n);
+        const near = (own ? -0.28 : shown ? 0.32 : 0.12) + (i % 2 ? 0.05 : 0);
+        out.push({ kind: 'item', ref: it, cx: x, cy: y, x: x + 0.5 - fx * near - fy * side, y: y + 0.5 - fy * near + fx * side,
+          tex: A.icon(itemKind(it.key), M), h: 0.22, pickable: true });
       });
     }
     return out;
   }
 
+  // The score follows what can reach the party, and lingers after a fight.
+  listenForDanger(dt) {
+    const g = this.game;
+    this.dangerIn = (this.dangerIn || 0) - dt;
+    if (this.dangerIn > 0) return;
+    this.dangerIn = 0.25;
+    const foe = [0, 1, 2, 3].map((i) => g.monsterAhead(3, i)).filter((m) => m?.awake);
+    const now = foe.some((m) => m.guardian || m.boss) ? 2 : foe.length || g.threatNear() ? 1 : 0;
+    if (now >= (this.danger || 0)) { this.danger = now; this.calmAt = g.time + 3.5; }
+    else if (g.time >= this.calmAt) this.danger = now;
+    this.audio.setDanger(this.danger);
+  }
+
   frame(t) {
-    const dt = Math.min(0.05, (t - this.last) / 1000);
+    const real = Math.max(0, (t - this.last) / 1000), dt = Math.min(0.05, real);
     this.last = t;
     const g = this.game;
+    this.pad.update(Math.min(0.1, real));
     const paused = this.screens.current || document.hidden;
     if (!paused) g.update(dt);
     if (g.mode === 'dungeon' && g.level && (!paused || !this.floorMap)) {
@@ -357,10 +429,12 @@ class UI {
       this.renderer.tint = g.viewTint ? g.viewTint.rgb : [1, 1, 1];
       this.sprites = this.buildSprites();
       this.renderer.render(g.level, g.mover, this.sprites, this.floorMap);
+      if (this.prefs.motes && !this.effects.reduced.matches) this.motes.draw(this.renderer, g.mover, g.time);
       this.ctx.putImageData(this.image, 0, 0);
       this.effects.draw(this.ctx, g, this.sprites);
       g.markSeen(this.renderer.visibleCells);
-      const s = this.effects.reduced.matches ? 0 : g.shake;
+      if (!paused) { this.listenForDanger(dt); this.tips.update(); }
+      const s = this.effects.reduced.matches || !this.prefs.shake ? 0 : g.shake;
       this.canvas.style.transform = s > 0.01 ? `translate(${(Math.random() - 0.5) * 8 * s}px, ${(Math.random() - 0.5) * 6 * s}px)` : '';
       const hurt = Math.max(0, ...g.party.map((c) => c.flash));
       $('#view-fx').style.background = hurt > 0.05 ? `radial-gradient(ellipse at center, transparent 50%, rgba(170,20,10,${hurt * 0.55}))` : 'transparent';

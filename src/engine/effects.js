@@ -12,6 +12,11 @@ export class CombatEffects {
       this.bursts.push({ m, kind, crit, miss: value === 'Miss', side: slot % 2 ? 1 : -1,
         start: game.time, dir: game.mover.dir, center: this.centers?.get(m) });
     });
+    // A shot travels from the creature to the party's own square.
+    game.on('shot', (m, special) => {
+      if (this.reduced.matches || game.monsterAhead(3) !== m) return;
+      this.bursts.push({ m, kind: 'shot', color: special?.color || '#ffb45e', start: game.time, dir: game.mover.dir, center: this.centers?.get(m) });
+    });
   }
 
   draw(ctx, game, sprites) {
@@ -36,6 +41,7 @@ export class CombatEffects {
       const center = block ? [width / 2, height * 0.70, 125] : this.centers.get(b.m) || b.center;
       if (!center) return false;
       const [x, y, size] = center;
+      if (b.kind === 'shot') { missile(ctx, b, t / 0.38, x, y, size, width, height); return true; }
       ctx.save();
       ctx.translate(Math.round(x), Math.round(y));
       ctx.scale(b.side, 1);
@@ -82,6 +88,22 @@ export class CombatEffects {
     });
     ctx.restore();
   }
+}
+
+function missile(ctx, b, t, x, y, size, width, height) {
+  ctx.save();
+  ctx.globalCompositeOperation = 'lighter';
+  for (let i = 7; i >= 0; i--) {
+    const u = Math.min(1, t * 1.5) - i * 0.045;
+    if (u < 0) continue;
+    const k = u * u, r = Math.max(1, (2 + size * 0.03) * (1 + k * 5) * (1 - i * 0.1));
+    ctx.globalAlpha = (1 - i / 8) * Math.min(1, (1 - t) * 3);
+    ctx.fillStyle = i ? b.color : '#fff6e0';
+    const cx = Math.round(x + (width / 2 - x) * k), cy = Math.round(y + (height * 0.86 - y) * k);
+    ctx.fillRect(cx - Math.round(r), cy - Math.round(r / 2), Math.round(r * 2), Math.round(r));
+    ctx.fillRect(cx - Math.round(r / 2), cy - Math.round(r), Math.round(r), Math.round(r * 2));
+  }
+  ctx.restore();
 }
 
 // A broken ring contracts around the creature's feet as its attack gathers.

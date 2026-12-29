@@ -74,6 +74,12 @@ export class Level {
     return true;
   }
 
+  // Ground a creature will choose to stand on: never a stair or a pit.
+  walkable(x, y) {
+    const c = this.cell(x, y);
+    return !c?.stairs && !c?.pit && this.passable(x, y);
+  }
+
   openNeighbors(x, y) {
     const out = [];
     for (let d = 0; d < 4; d++) {

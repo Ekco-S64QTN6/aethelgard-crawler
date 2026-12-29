@@ -6,7 +6,7 @@ import { icon, iconPath } from './icons.js';
 const colors = {
   up: '#bbf3a5', down: '#bbf3a5', chest: '#ffe18a', loot: '#efffff', key: '#ffed8e',
   lock: '#ff9977', gate: '#efcca0', trap: '#ff9674', crystal: '#75f5ff', shrine: '#dcadff',
-  button: '#ffdd80', lever: '#ffdd80', door: '#dacbae',
+  button: '#ffdd80', lever: '#ffdd80', door: '#dacbae', lift: '#75f5ff', pit: '#ff9674',
 };
 const symbol = kind => kind === 'crystal' ? 'gem' : kind;
 const paths = new Map();
@@ -152,14 +152,15 @@ export function drawMap(canvas, game, { mini = false, close = false, marks = lan
   return { ...bounds, name, guide: point ? directions(point, path) : null, next: path?.[0]?.dir };
 }
 
-export function mapPanel(game, onChange) {
+export function mapPanel(game, onChange, onTravel) {
   const lv = game.level;
   const marks = landmarks(lv);
   const canvas = h('canvas', { id: 'automap', 'aria-label': 'Explored ground, north up. Select a tile to pin it.' });
   const title = h('strong'), status = h('div', { class: 'muted', role: 'status' });
   const clear = h('button', { onclick: () => select(null) }, 'Clear');
   const zoom = h('button', { onclick: () => { close = !close; paint(); } });
-  const controls = h('div', { class: 'row' }, zoom, clear);
+  const walk = h('button', { class: 'primary', title: 'Walk the marked route (T)', onclick: onTravel }, 'Walk there');
+  const controls = h('div', { class: 'row' }, walk, zoom, clear);
   const list = h('div', { class: 'landmarks' });
   const rows = [];
   let close = false, view;
@@ -169,6 +170,7 @@ export function mapPanel(game, onChange) {
     title.textContent = lv.waypoint ? view.name : 'Set a waypoint';
     status.textContent = view.guide || 'Choose a known tile or landmark.';
     clear.hidden = !lv.waypoint;
+    walk.hidden = !lv.waypoint || !knownRoute(lv, game.mover, lv.waypoint)?.length;
     zoom.textContent = close ? 'Fit map' : 'Zoom in';
     zoom.hidden = mapBounds(lv, game.mover).span <= 15;
     controls.hidden = zoom.hidden && clear.hidden;
@@ -197,7 +199,7 @@ export function mapPanel(game, onChange) {
     select(pointAt(marks, x, y));
   };
 
-  const priority = ['down', 'key', 'lock', 'lever', 'gate', 'chest', 'shrine', 'button', 'up', 'loot', 'crystal', 'trap'];
+  const priority = ['down', 'key', 'lock', 'lever', 'gate', 'chest', 'lift', 'shrine', 'button', 'pit', 'up', 'loot', 'crystal', 'trap'];
   const active = marks.filter(m => !m.spent).sort((a, b) => priority.indexOf(a.kind) - priority.indexOf(b.kind));
   for (const { x, y, dir, kind, name } of active) {
     const point = dir === undefined ? { x, y } : { x, y, dir };

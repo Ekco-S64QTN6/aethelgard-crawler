@@ -6,6 +6,12 @@ import { hashStr } from '../core/rng.js';
 // Attack interval (seconds) by Kaiacord tier.
 const ATTACK_CD = { trivial: 2.8, easy: 2.6, medium: 2.4, hard: 2.2, deadly: 2.0, boss: 1.8 };
 const MOVE_CD = { trivial: 1.3, easy: 1.25, medium: 1.2, hard: 1.15, deadly: 1.1, boss: 1.0 };
+// Archers and casters shoot along a clear corridor once they notice the party.
+// They hold their ground to do it, so closing in or breaking the line works.
+const SHOOTERS = new Set(('skeleton_archer thornwood_scout lich shadow_lich entombed_scholar dark_wizard azure_savant bog_hag '
+  + 'medusa needle_sprite spire_seraph gaze_tyrant dead_gaze_tyrant gas_spore forge_fire_wisp shadow_wisp forge_fire_elemental').split(' '));
+const BOLT_POWER = 0.6;   // a shot from range against the same creature's blow
+export const STRIKE_RANGE = 3;
 let nextId = 1;
 
 // depth = overall level index (1..80). Kaiacord's Spine runs everything at
@@ -48,13 +54,14 @@ export function makeMonster(data, key, x, y, depth, opts = {}) {
     gold: Math.round((base.gold || 0) * (0.8 + depth / 40)),
     x, y, dir: 2, alive: true,
     guard: !!opts.guard, boss: !!opts.boss, guardian: !!opts.guardian,
+    shooter: SHOOTERS.has(key),
     ward: opts.ward || 0,             // Resonance Ward: % of incoming damage absorbed
     atkCd: ATTACK_CD[base.tier] || 2.4, moveCd: MOVE_CD[base.tier] || 1.2,
     tAttack: 1.0 + (h % 100) / 100, tMove: (h % 70) / 100,
     held: 0, flash: 0, attackAnim: 0, awake: false,
     carries: opts.carries ? [...opts.carries] : [],
     variant: h,
-    tint: [0.8 + 0.4 * Math.abs(Math.sin(hue * 6.28)), 0.8 + 0.4 * Math.abs(Math.sin(hue * 6.28 + 2)), 0.8 + 0.4 * Math.abs(Math.sin(hue * 6.28 + 4))],
+    tint: [0.88 + 0.24 * Math.abs(Math.sin(hue * 6.28)), 0.88 + 0.24 * Math.abs(Math.sin(hue * 6.28 + 2)), 0.88 + 0.24 * Math.abs(Math.sin(hue * 6.28 + 4))],
   };
 }
 
@@ -92,18 +99,23 @@ export function isNatural(mon) {
   return !['undead', 'construct', 'elemental', 'demon', 'horror'].includes(mon.family);
 }
 
-// Awakened stair guardians answer ranged attacks along clear corridors.
+// Awakened stair guardians and shooters attack along clear corridors.
 // Use the same line of sight for the warning, resting and the actual hit.
 export function canStrike(level, m, party) {
   const dx = party.x - m.x, dy = party.y - m.y;
   const distance = Math.abs(dx) + Math.abs(dy);
   if (distance === 1) return true;
-  if (!m.guardian || !m.awake || (dx && dy) || distance < 2 || distance > 3) return false;
+  if (!(m.guardian || m.shooter) || !m.awake || (dx && dy) || distance < 2 || distance > STRIKE_RANGE) return false;
   for (let i = 1; i < distance; i++) {
     const x = m.x + i * Math.sign(dx), y = m.y + i * Math.sign(dy);
     if (!level.passable(x, y) || level.cell(x, y)?.stairs) return false;
   }
   return true;
+}
+
+export function strikePower(m, party) {
+  const distance = Math.abs(party.x - m.x) + Math.abs(party.y - m.y);
+  return m.shooter && !m.guardian && distance > 1 ? BOLT_POWER : 1;
 }
 
 // Special attacks commit to one square. The wind-up keeps counting down
@@ -141,8 +153,10 @@ export function updateMonsters(game, dt) {
   const P = game.mover;
   let dist = null; // lazily computed BFS from the party
   for (const m of L.monsters) {
+    if (m.dying > 0) m.dying = Math.max(0, m.dying - dt);
     if (!m.alive) continue;
     m.flash = Math.max(0, m.flash - dt * 4);
+    m.recoil = Math.max(0, (m.recoil || 0) - dt * 5);
     m.attackAnim = Math.max(0, m.attackAnim - dt);
     if (m.exposed > 0) m.exposed = Math.max(0, m.exposed - dt);
     if (m.held > 0) { m.held -= dt; continue; }
@@ -175,7 +189,10 @@ export function updateMonsters(game, dt) {
     if (m.guard || m.guardian) continue; // guards hold their room
     if (m.tMove > 0) continue;
     m.tMove = m.moveCd;
-    if (!dist) dist = L.bfs(P.x, P.y, (x, y) => !L.isSolid(x, y) && !L.barrierAt(x, y) && !L.cell(x, y)?.stairs);
+    if (!dist) dist = L.bfs(P.x, P.y, (x, y) => {
+      const c = L.cell(x, y);
+      return !L.isSolid(x, y) && !L.barrierAt(x, y) && !c?.stairs && !c?.pit;
+    });
     const here = dist[L.idx(m.x, m.y)];
     if (here < 0) { m.awake = false; continue; }
     if (here <= 6) m.awake = true;
@@ -191,7 +208,7 @@ export function updateMonsters(game, dt) {
       const nd = dist[L.idx(nx, ny)];
       if (nd < 0 || nd >= bestD) continue;
       if (nx === P.x && ny === P.y) continue;
-      if (!L.passable(nx, ny) || L.cell(nx, ny)?.stairs) continue;
+      if (!L.walkable(nx, ny)) continue;
       best = [nx, ny, d]; bestD = nd;
     }
     if (best) { m.x = best[0]; m.y = best[1]; m.dir = best[2]; game.onMonsterMoved(m); }
@@ -202,7 +219,7 @@ function wander(game, m) {
   const L = game.level;
   const d = game.rng.int(4);
   const nx = m.x + DX[d], ny = m.y + DY[d];
-  if (L.passable(nx, ny) && !L.cell(nx, ny)?.stairs && !(nx === game.mover.x && ny === game.mover.y)) {
+  if (L.walkable(nx, ny) && !(nx === game.mover.x && ny === game.mover.y)) {
     m.x = nx; m.y = ny; m.dir = d;
     game.onMonsterMoved(m);
   }

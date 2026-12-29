@@ -87,7 +87,8 @@ export function canEquip(char, key) {
   return d.classes.includes(char.cls) || (char.adv && d.classes.includes(char.adv));
 }
 
-export function describeItem(key) {
+// With a party, say which of its heroes can use the thing instead of every class.
+export function describeItem(key, party) {
   const d = itemDef(key);
   if (!d) return key;
   const bits = [];
@@ -102,6 +103,7 @@ export function describeItem(key) {
   if (d.stat_bonus) for (const [s, v] of Object.entries(d.stat_bonus)) bits.push(`${s.toUpperCase()} +${v}`);
   if (d.hp_restore) bits.push(`restores ${d.hp_restore} HP`);
   if (d.tier) bits.push(`tier ${d.tier}`);
-  if (d.classes) bits.push(d.classes.join('/'));
+  if (party && d.slot && d.slot !== 'key') bits.push(party.filter((c) => canEquip(c, key)).map((c) => c.name).join(', ') || 'nobody here can use it');
+  else if (d.classes) bits.push(d.classes.join(', '));
   return bits.join(' · ');
 }

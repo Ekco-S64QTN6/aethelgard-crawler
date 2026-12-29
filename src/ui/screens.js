@@ -12,8 +12,12 @@ import {
 } from '../game/party.js';
 import { itemDef, itemKind, describeItem, canEquip, isStackable, weaponReach } from '../game/items.js';
 import { knownSpells, SPELLS, feedbackRisk, mitigation, bleedLabel, spellRange, amplification } from '../game/magic.js';
+import { DIFFICULTIES } from '../game/game.js';
+import { describeJob } from '../game/bounties.js';
+import { settingsPanel } from './settings.js';
 import { serialize, deserialize, saveToStorage, loadFromStorage, savedParties, latestParty } from '../game/save.js';
 
+const span = (s) => { const m = Math.floor(s / 60); return m < 60 ? `${m} min` : `${Math.floor(m / 60)} h ${m % 60} min`; };
 const STAT_NAMES = ['str', 'dex', 'con', 'int', 'wis', 'cha'];
 
 export class Screens {
@@ -34,14 +38,14 @@ export class Screens {
     this.overlay.dataset.screen = name;
     if (this.current !== name) this.panel.scrollTop = 0;
     this.current = name;
-    this.panel.replaceChildren(...kids);
+    this.panel.replaceChildren(...kids.filter((k) => k !== null && k !== undefined && k !== false));
     this.overlay.hidden = false;
     const f = this.panel.querySelector('button:not(:disabled), input, select');
     if (f) f.focus({ preventScroll: true });
   }
 
   close() {
-    if (['create', 'help-title', 'parties'].includes(this.current)) return this.title();
+    if (['create', 'help-title', 'parties', 'settings-title'].includes(this.current)) return this.title();
     if (this.current === 'title' || this.current === 'blackout' || this.current === 'victory') return;
     if (this.g.mode === 'town' && this.current === 'inventory') this.g.emit('save');
     this.dismiss();
@@ -69,6 +73,8 @@ export class Screens {
     const free = slots.find(s => s.empty);
     const m = this.ui.manifest;
     this.ui.audio.setAmbient(null);
+    this.ui.audio.setDanger(0);
+    this.ui.audio.setScene('title');
     $('#cursor-item').hidden = true;
     const command = (symbol, text, onclick, main) => h('button', { class: main ? 'primary' : '', onclick },
       icon(symbol), text, h('span', { 'aria-hidden': true }, '◆'));
@@ -89,8 +95,8 @@ export class Screens {
         command('sword', 'New party', () => free ? this.create(free.slot) : this.parties('create'), !latest),
         command('load', 'Import save', () => free ? this.importSave(free.slot) : this.parties('import')),
         command('book', 'How to play', () => this.help(true))),
-      h('div', { class: 'settings' }, sound, this.ui.manifests.classic
-        ? h('button', { onclick: () => this.ui.toggleClassic().then(() => this.title()) }, icon('art'), m.packName) : null),
+      h('div', { class: 'settings' }, sound,
+        h('button', { onclick: () => this.settings(true) }, icon('gear'), 'Settings')),
       m.credits ? h('p', { class: 'credits' }, m.credits) : null,
     ));
   }
@@ -98,7 +104,7 @@ export class Screens {
   parties(action = 'load') {
     const slots = savedParties();
     const recent = latestParty(slots);
-    const cards = slots.map(({ slot, party, savedAt, floor, gold, deepest, invalid, empty }) => {
+    const cards = slots.map(({ slot, party, savedAt, floor, gold, deepest, time, difficulty, won, invalid, empty }) => {
       const replace = action !== 'load' || invalid;
       const select = () => {
         if (action === 'import') return this.importSave(slot);
@@ -112,6 +118,7 @@ export class Screens {
           h('small', {}, `Slot ${slot + 1}`, recent?.slot === slot ? ' · Last played' : ''),
           h('h3', {}, party ? party.map(c => c.name).join(' · ') : invalid ? 'Unreadable save' : 'Open slot'),
           party && h('div', {}, floor ? `Floor ${floor}` : 'Oakhaven', ` · Deepest ${deepest || 0} · ${gold} gold`),
+          party && h('small', { class: 'muted' }, [DIFFICULTIES[difficulty]?.name, time && span(time), won && 'Mountain Heart slain'].filter(Boolean).join(' · ')),
           savedAt && h('small', { class: 'muted' }, new Date(savedAt).toLocaleString())),
         h('div', { class: 'save-actions' },
           h('button', { class: recent?.slot === slot && !replace ? 'primary' : '', onclick: select }, label),
@@ -191,17 +198,22 @@ export class Screens {
         h('button', { onclick: () => { s.stats = rollStats(rng, s.race, D); paint(); }, title: 'Roll four dice and drop the lowest' }, 'Reroll attributes'),
         info);
     });
+    let difficulty = 'adventurer';
+    const note = h('span', { class: 'muted' }, DIFFICULTIES[difficulty].desc);
+    const level = h('select', { 'aria-label': 'Difficulty', onchange: (e) => { difficulty = e.target.value; note.textContent = DIFFICULTIES[difficulty].desc; } },
+      ...Object.entries(DIFFICULTIES).map(([id, d]) => h('option', { value: id, selected: id === difficulty }, d.name)));
     this.open('create',
       h('h2', {}, 'Your party', !this.g.demo && ` · Slot ${slot + 1}`),
       h('p', { class: 'muted' }, 'The front rank fights hand to hand. The back rank needs bows, wands, staves or spells. Every class can advance at level 5.'),
       h('div', { class: 'create' }, ...cols),
+      h('div', { class: 'row difficulty' }, h('strong', {}, 'Difficulty'), level, note),
       h('div', { class: 'row', style: { marginTop: '14px', justifyContent: 'space-between' } },
         h('button', { onclick: () => this.title() }, 'Back'),
         h('button', { class: 'primary', onclick: () => {
           if (!this.g.demo && loadFromStorage(slot) && !confirm(`Replace the saved party in slot ${slot + 1}?`)) return;
           const party = slots.map((s) => createCharacter({ name: s.name.trim() || 'Nameless', race: s.race, cls: s.cls, portrait: s.portrait, stats: s.stats }, D, rng));
           this.g.seed = (Math.random() * 2 ** 31) | 0;
-          this.g.startNew(party, slot);
+          this.g.startNew(party, slot, difficulty);
           this.dismiss();
           this.ui.onPartyReady();
         } }, 'Enter Oakhaven')));
@@ -410,13 +422,48 @@ export class Screens {
     const g = this.g;
     if (g.mode !== 'dungeon') return;
     this.open('map', this.closeBtn(), h('h2', {}, g.level.meta.name),
-      mapPanel(g, () => { this.ui.hud.mapKey = null; }));
+      mapPanel(g, () => { this.ui.hud.mapKey = null; }, () => { this.close(); g.travel(); }));
+  }
+
+  // ── The Resonance Lift ────────────────────────────────────────────────────
+  lift() {
+    const g = this.g;
+    if (g.mode !== 'dungeon') return;
+    const blocked = g.threatNear();
+    this.open('lift', this.closeBtn(), h('h2', {}, 'The Resonance Lift'),
+      h('p', { class: 'lore' }, 'A brass cage hung on a single sustained note. The Guild never learned what was singing it.'),
+      blocked ? h('p', { class: 'loss' }, 'It will not close its doors with enemies this near.') : null,
+      h('div', { class: 'grid-btns' }, ...g.liftRoutes().map((L) => h('button', {
+        class: L ? '' : 'primary', disabled: blocked, onclick: () => { this.dismiss(); g.rideLift(L); },
+      }, L ? g.levelInfo(L).name : 'Up to Oakhaven', h('small', {}, L ? (L > g.L ? 'Down' : 'Up') : 'Rest, trade, collect your pay and ride back to this floor.')))));
+  }
+
+  settings(fromTitle = false) {
+    this.open(fromTitle ? 'settings-title' : 'settings', this.closeBtn(), h('h2', {}, 'Settings'),
+      settingsPanel(this.ui, () => this.settings(fromTitle)),
+      this.ui.manifests.classic ? h('div', { class: 'row' }, h('button', { onclick: () => this.ui.toggleClassic().then(() => this.settings(fromTitle)) },
+        `Art pack: ${this.ui.manifest.packName}`), h('small', { class: 'muted' }, 'Original art or the Dungeon Hack+ classic pack.')) : null);
+  }
+
+  chronicle() {
+    const g = this.g, s = g.flags.stats || {}, n = (k) => Math.round(s[k] || 0).toLocaleString();
+    const top = Object.entries(g.flags.kills).sort((a, b) => b[1] - a[1])[0];
+    const rows = [
+      ['Time below', span(s.time || 0)], ['Deepest floor', g.deepest ? g.levelInfo(g.deepest).name : 'None yet'], ['Difficulty', g.hardship.name], g.cycle && ['Descent', String(g.cycle + 1)],
+      ['Steps taken', n('steps')], ['Creatures slain', n('kills')], ['Stair guardians', n('guardians')], ['Damage dealt', n('dealt')], ['Damage taken', n('taken')],
+      ['Heroes fallen', n('falls')], ['Blackouts', n('blackouts')], ['Spells cast', n('spells')], ['Ley-Bleeds', n('bleeds')],
+      ['Crystals silenced', n('sealed')], ['Chests opened', n('chests')], ['Hidden niches', n('niches')], ['Pits', n('pits')],
+      ['Lore pages', `${g.flags.pagesFound.length} / ${Object.keys(g.data.lore.pages).length}`], ['Jobs paid', String(g.flags.bounties?.paid || 0)],
+      top && ['Favourite quarry', `${g.data.monsters[top[0]]?.name || top[0]} (${top[1]})`],
+      g.flags.victory && ['Mountain Heart', `Slain after ${span(g.flags.victory.time)} on ${DIFFICULTIES[g.flags.victory.difficulty]?.name || 'Adventurer'}`],
+    ].filter(Boolean);
+    return h('dl', { class: 'chronicle' }, ...rows.map(([k, v]) => h('div', {}, h('dt', {}, k), h('dd', {}, v))));
   }
 
   // ── Codex ─────────────────────────────────────────────────────────────────
   codex(tab = 'lore') {
     const g = this.g, D = g.data;
-    const tabs = h('div', { class: 'tabs' }, ...[['lore', 'Lore Codex'], ['bestiary', 'Bestiary'], ['quests', 'Quests']].map(([k, n]) => h('button', { class: k === tab ? 'on' : '', onclick: () => this.codex(k) }, n)));
+    const tabs = h('div', { class: 'tabs' }, ...[['lore', 'Lore Codex'], ['bestiary', 'Bestiary'], ['quests', 'Quests'], ['chronicle', 'Chronicle']].map(([k, n]) => h('button', { class: k === tab ? 'on' : '', onclick: () => this.codex(k) }, n)));
     let body;
     if (tab === 'lore') {
       body = h('div', {}, ...Object.entries(D.lore.sets).map(([set, [name]]) => {
@@ -456,9 +503,13 @@ export class Screens {
       labelCount(seen.length, '');
       body = h('div', {}, h('div', { class: 'row' }, search, count), entries,
         !seen.length ? h('p', { class: 'lore' }, 'Creatures you encounter in the dungeon will appear here.') : null);
+    } else if (tab === 'chronicle') {
+      body = this.chronicle();
     } else {
-      const qs = Object.entries(g.flags.quests);
-      body = h('div', {}, qs.length ? null : h('p', { class: 'muted' }, 'No quests yet. Speak with people in Oakhaven.'),
+      const qs = Object.entries(g.flags.quests), jobs = g.flags.bounties?.jobs || [];
+      body = h('div', {}, jobs.length ? h('h3', {}, 'From the notice board') : null,
+        ...jobs.map((job) => { const { from, text, done } = describeJob(job); return h('p', {}, h('b', {}, text), ` ${job.have} / ${job.n}`, done ? ' ✓' : '', h('br'), h('span', { class: 'muted' }, done ? 'Collect your pay in the Town Square.' : `Posted by ${from}. Pays ${job.gold} gold.`)); }),
+        h('h3', {}, 'Quests'), qs.length ? null : h('p', { class: 'muted' }, 'No quests yet. Speak with people in Oakhaven.'),
         ...qs.map(([id, st]) => { const q = D.lore.quests[id]; return h('p', {}, h('b', {}, q.name), st.state === 'done' ? ' (complete)' : '', h('br'), h('span', { class: 'lore' }, q.description), h('br'),
           h('span', { class: 'muted' }, q.tasks.map((t) => `${st.done.includes(t) ? '✓' : '○'} ${t.replace(/_/g, ' ')}`).join('  '))); }));
     }
@@ -470,13 +521,12 @@ export class Screens {
     const g = this.g;
     this.open('menu', this.closeBtn(), h('h2', {}, 'Menu', !g.demo && ` · Slot ${g.saveSlot + 1}`),
       h('div', { class: 'grid-btns' },
-        h('button', { disabled: g.demo, onclick: () => { saveToStorage(g) ? g.log('Game saved.', 'good') : g.log('Saving failed (storage unavailable).', 'bad'); this.close(); } }, 'Save', h('small', {}, g.demo ? 'Disabled in demo mode.' : 'Also saves on every stair and in town.')),
+        h('button', { disabled: g.demo, onclick: () => { saveToStorage(g) ? g.log('Game saved.', 'good') : g.log('Saving failed (storage unavailable).', 'bad'); this.close(); } }, 'Save', h('small', {}, g.demo ? 'Disabled in demo mode.' : 'Also saves every minute, on every stair and in town.')),
         h('button', { disabled: g.demo || !loadFromStorage(g.saveSlot), onclick: () => this.resume(g.saveSlot) }, 'Load last save'),
         h('button', { onclick: () => this.exportSave(serialize(g)) }, 'Export save file'),
         h('button', { onclick: () => this.importSave() }, 'Import save file'),
-        h('button', { onclick: (e) => { const m = this.ui.toggleMute(); e.currentTarget.textContent = m ? 'Sound off' : 'Sound on'; } }, this.ui.audio.muted ? 'Sound off' : 'Sound on'),
-        this.ui.manifests.classic ? h('button', { onclick: () => this.ui.toggleClassic().then(() => this.close()) }, `Art pack: ${this.ui.manifest.packName}`, h('small', {}, 'Switch between original art and the Dungeon Hack+ classic pack.')) : null,
-        h('button', { onclick: () => this.help() }, 'How to play'),
+        h('button', { onclick: () => this.settings() }, 'Settings', h('small', {}, 'Sound, text size, step speed, difficulty.')),
+        h('button', { onclick: () => this.help() }, 'How to play', h('small', {}, 'Keys, controller, and how the Deep works.')),
         h('button', { onclick: () => {
           if (this.ui.desktop && !this.ui.saveOnClose() && !confirm('Saving failed. Return to the title anyway?')) return;
           this.title();
@@ -494,7 +544,9 @@ export class Screens {
         ['H', 'open the field kit. Choose medicine with the left and right arrows and a hero with 1–4.'],
         ...(this.ui.desktop ? [['F11 / Alt + Enter', 'toggle fullscreen'], ['Ctrl + Q', 'save and quit. Switching windows pauses combat.']] : []),
         ['L', 'listen for a direction toward the next lever, key, guardian or stair'],
-        ['R', 'make or break camp. Time passes four times faster while resting'], ['I', 'inventory'], ['M', 'automap'], ['C', 'Lore Codex, bestiary, quests'], ['Esc', 'menu / close'],
+        ['R', 'make or break camp. Time passes four times faster while resting'], ['I', 'inventory'], ['M', 'automap'], ['T', 'walk to the waypoint pinned on the map. Any key, or a creature, stops you'],
+        ['C', 'Lore Codex, bestiary, quests and chronicle'], ['Esc', 'menu / close'],
+        ['Controller', 'left stick moves, shoulders turn. A interact or strike, B guard, X rest, Y field kit, LT spells, RT listen, left stick click travels, View opens the map'],
       ].map(([k, v]) => h('tr', {}, h('td', {}, h('kbd', {}, k)), h('td', {}, v)))),
       h('p', {}, 'Click things in the view to use them: levers, wall buttons, keyholed doors, shrines, crystals, inscriptions, chests, and items on the floor in front of you. Picked-up items ride on the cursor: click a portrait to stow them or the floor to drop them.'),
       h('p', {}, 'Only the front rank can melee. Bows, wands, staves and spells work from the back. Monsters strike whichever rank faces them. Opening a panel pauses the dungeon.'),
@@ -502,6 +554,7 @@ export class Screens {
       h('p', {}, 'Named attacks target your square. Step away until the attack lands or face the attacker and guard. The enemy is then exposed for 1.5 seconds and takes 25% extra damage from weapons and spells. Check the Bestiary for each creature’s attack.'),
       h('p', {}, 'Select a tile or landmark on the map to pin a route through explored ground. Each floor remembers its own waypoint. Listen for a hint beyond the edge of the map.'),
       h('p', {}, h('b', {}, 'The Ley-Bleed. '), 'Aeridor’s crystal network is cracked. Check the reading beside the minimap before casting. Stronger spells can trigger surges, backlash, silence, quakes or blight. Blessings and attunement steady a caster. Study the flame and altar at Oakhaven’s shrine to learn how to silence a cracked crystal for good.'),
+      h('p', {}, h('b', {}, 'The way home. '), 'The Resonance Lift stops at Ironvein Deep 1, 5, 10 and every fifth floor after. Its brass door is close to the arrival stairs: ride it up to Oakhaven to rest, trade and collect pay from the notice board, then back down to any stop you have found. A pit drops you one floor past its guardian, at the price of some bruises.'),
       h('p', {}, 'Every floor\'s stairs down are guarded. Levers raise portcullises; keys open locked doors; wall buttons hide niches. If the whole party falls, they wake at the Oakhaven Shrine, poorer.'));
   }
 
@@ -516,7 +569,8 @@ export class Screens {
     this.open('victory', h('h2', {}, 'The Mountain Heart is still'),
       h('p', { class: 'lore' }, 'The heartbeat in the stone falters, and stops. For the first time in a thousand years the Spine of the World is quiet. Somewhere far above, the flame at the Oakhaven Shrine burns an ordinary yellow.'),
       h('p', { class: 'lore' }, '"It is done. The bones of Aeridor can finally rest. And so can we." Elder Elara'),
-      h('div', { class: 'row' }, h('button', { onclick: () => { this.dismiss(); this.g.goTown('You return to Oakhaven as the ones who went all the way down.'); } }, 'Return to Oakhaven')));
+      h('h3', {}, 'The chronicle of ', this.g.party.map((c) => c.name).join(', ')), this.chronicle(),
+      h('div', { class: 'row' }, h('button', { class: 'primary', onclick: () => { this.dismiss(); this.g.goTown('You return to Oakhaven as the ones who went all the way down.'); } }, 'Return to Oakhaven')));
   }
 }
 

@@ -96,6 +96,25 @@ export class Assets {
   }
 }
 
+// Variants of the illustrated crystal: one split by a hot fracture, one silenced.
+function recolor(tex, fn) {
+  const px = tex.px.map((c, i) => {
+    if (!(c >>> 24)) return c;
+    const [r, g, b] = fn(c & 255, (c >>> 8) & 255, (c >>> 16) & 255, i % tex.w, Math.floor(i / tex.w)).map((v) => Math.max(0, Math.min(255, Math.round(v))));
+    return ((c & 0xff000000) | (b << 16) | (g << 8) | r) >>> 0;
+  });
+  return { w: tex.w, h: tex.h, px };
+}
+
+const cracked = (tex) => recolor(tex, (r, g, b, x, y) => {
+  // Two jagged veins, brightest at their centre.
+  const u = x / tex.w, v = y / tex.h, saw = Math.abs(((v * 9) % 1) - 0.5) * 0.09;
+  const d = Math.min(Math.abs(u - 0.5 - saw + 0.02), Math.abs(u - 0.36 - v * 0.2 + saw));
+  const k = Math.max(0, 1 - d * 26);
+  return [r + (255 - r) * k, g * (1 - k * 0.6) + 60 * k, b * (1 - k * 0.2) + 40 * k];
+});
+const silenced = (tex) => recolor(tex, (r, g, b) => { const l = (r * 0.3 + g * 0.5 + b * 0.2) * 0.42; return [l * 0.92 + 8, l + 10, l * 1.12 + 14]; });
+
 const FAMILIES = ['undead', 'construct', 'beast', 'ooze', 'dragon', 'elemental', 'demon', 'insect', 'plant', 'horror', 'giant', 'humanoid'];
 const ICONS = ['weapon', 'bow', 'staff', 'armor', 'head', 'boots', 'accessory', 'potion', 'ether', 'elixir',
   'herb', 'gem', 'key', 'page', 'shard', 'torch', 'coin', 'bag', 'bandage', 'mace'];
@@ -160,6 +179,8 @@ export function themeTextures(assets, m, theme) {
   if (creatures) {
     decor.sconce = creatures[14];
     decor.crystal = creatures[15];
+    decor.crystal_cracked = assets.art.cracked ||= cracked(creatures[15]);
+    decor.crystal_sealed = assets.art.silenced ||= silenced(creatures[15]);
   }
   return {
     wall: T(th.wall), walls: masonry && indices.map((i) => masonry[i]),

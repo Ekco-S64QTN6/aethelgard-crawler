@@ -154,3 +154,11 @@ test('bestiary palettes preserve alpha and leave the red dragon and classic pack
   assert.equal(monsterSprite(assets, pack, 'the_mountain_heart', 'horror'), heart);
   assert.equal(monsterSprite(assets, { classic: true, monsterVariants: { horror: [{ front: 'a' }] } }, 'the_mountain_heart', 'horror'), classic);
 });
+
+test('every creature given a picture exists and is given only one', async () => {
+  const { pictured } = await import('../src/engine/bestiary.js');
+  const { data } = await import('./helpers.mjs');
+  const D = await data(), keys = pictured();
+  assert.deepEqual(keys.filter((k) => !D.monsters[k]), []);
+  assert.equal(new Set(keys).size, keys.length);
+});

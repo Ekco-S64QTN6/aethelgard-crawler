@@ -89,7 +89,8 @@
   "seal_awake": "generated/tex/seal_awake.png",
   "seal_spent": "generated/tex/seal_spent.png",
   "inscription": "generated/tex/inscription.png",
-  "sconce": "generated/tex/sconce.png"
+  "sconce": "generated/tex/sconce.png",
+  "lift": "generated/tex/lift.png"
  },
  "floor_decor": {
   "plate": "generated/tex/plate.png",
@@ -244,6 +245,7 @@
   "coin": "generated/sfx/coin.wav",
   "death": "generated/sfx/death.wav",
   "door": "generated/sfx/door.wav",
+  "fall": "generated/sfx/fall.wav",
   "fizzle": "generated/sfx/fizzle.wav",
   "gate": "generated/sfx/gate.wav",
   "growl": "generated/sfx/growl.wav",
@@ -254,6 +256,7 @@
   "levelup": "generated/sfx/levelup.wav",
   "lever": "generated/sfx/lever.wav",
   "leybleed": "generated/sfx/leybleed.wav",
+  "lift": "generated/sfx/lift.wav",
   "miss": "generated/sfx/miss.wav",
   "monster_die": "generated/sfx/monster_die.wav",
   "pickup": "generated/sfx/pickup.wav",

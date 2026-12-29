@@ -22,10 +22,19 @@
 | Equipment | Loot often went to a hero who could not use it. Some ranged weapons were classified as melee. | Inventory previews stat changes and swaps gear directly between party members. The recurve, throwing knife and Aethervane work from the back rank. Brewing, opening kits and claiming quest rewards check pack space. |
 | Creature identity | Bats, mine workers, mimics and the final boss inherited generic silhouettes. | Sixteen more silhouettes, distinct dragon and ooze palettes, hovering spirits and local creature light make encounters easier to identify. The Bestiary displays the art and filters discoveries by name, family or tier. |
 | Wayfinding | The full floor obscured small explored areas, and the map marked tiles beyond shut doors. | The map fits the explored area. Pick a discovered landmark or a tile to save a waypoint for that floor. The minimap and HUD show the route and update it after movement. |
+| Way home | Leaving the deep meant climbing every stair or losing the whole party. | The Resonance Lift has a door on every fifth floor and runs both ways. Pits offer a quick and painful way down. |
+| Goals and gold | Gold piled up with nothing to buy, and nothing to do but the next floor. | Three notice-board jobs at a time, a caravan of better gear at each new depth, one-click selling of outclassed gear, a chronicle, and a harder second descent. |
+| Difficulty | One setting for everybody. | Wanderer, Adventurer and Ironclad change the damage the party takes, at any time. |
+| Sound | No music. Every sound was equally loud and in the middle. | A generated score per region that follows danger, sounds placed by direction and distance, separate volumes, and a limiter. |
+| Motion | Creatures stood still and vanished when killed. Dust and embers were missing. | Creatures breathe, recoil and crumble. Opened chests crumble too and leave their loot in front. Each region has its own drifting motes. |
+| Mechanisms | Levers, buttons, shrines and portcullises were flat 64-pixel drawings. | Redrawn from height maps at 144 pixels, lit to match the illustrated walls. |
+| View | Black bars above and below. Pale walls burned out beside a torch. Spider-women, bandits and mages were all goblins. | The view takes the shape of its frame. Highlights are compressed. Another 100 creatures have a picture that fits their name. |
+| Comfort | Fixed text size and step speed, keyboard and pointer only. | Settings for both, tips the first time something appears, a walk-there button, and controller support. |
+| Saves | A full campaign took 1.24 million characters. Quitting on a blackout or after the victory lost it. Hours could pass between saves. | A third of the size, saved on both occasions and after every quiet minute. Older saves load. |
 
 ## Verification
 
-- `npm test` runs 57 tests. The level checks cover all 80 floors at three seeds. The faster puzzle tests use boosted characters. The separate campaign runs below use normally rolled heroes.
+- `npm test` runs 87 tests. The level checks cover all 80 floors at three seeds. The faster puzzle tests use boosted characters. The separate campaign runs below use normally rolled heroes.
 - The Windows x64 build passed installer and payload archive checks. The Windows executable and setup both embed seven helmet icon sizes. The extracted game archive was tested in Electron on Linux through creation, descent, closing and continuing. Native Windows installation and removal still need verification.
 - `npm run test:desktop` uses Xvfb and a temporary profile to launch the GTK window, create a party, enter a dungeon, pause on focus loss, close and continue in a second process. The Games launcher, Ctrl+Q and file transfer were also checked separately.
 - A Chromium playthrough covered party setup, town services, shrine blessings, descent, movement, pausing, spell selection, combat, inventory controls, save and continue, blackout recovery, restarting and switching art packs.
@@ -57,18 +66,26 @@ several times. A blackout means the whole party fell.
 
 | Seed | Minutes | Fallen | Blackouts | Minutes with Guard | Fallen with Guard | Blackouts with Guard |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: |
-| 1 | 76 | 13 | 0 | 74 | 0 | 0 |
-| 7 | 86 | 23 | 0 | 83 | 4 | 0 |
-| 11 | 73 | 8 | 0 | 72 | 3 | 0 |
-| 42 | 75 | 17 | 0 | 69 | 1 | 0 |
-| 99 | 76 | 23 | 0 | 71 | 0 | 0 |
-| 1234 | 71 | 13 | 0 | 67 | 0 | 0 |
+| 1 | 78 | 14 | 0 | 73 | 0 | 0 |
+| 7 | 90 | 26 | 0 | 81 | 0 | 0 |
+| 11 | 70 | 14 | 0 | 69 | 1 | 0 |
+| 42 | 74 | 7 | 0 | 70 | 0 | 0 |
+| 99 | 81 | 32 | 3 | 71 | 4 | 0 |
+| 1234 | 73 | 10 | 0 | 68 | 0 | 0 |
 
 The initial runs spent 16–21 minutes waiting for camp recovery. With four times normal simulation
 speed at camp, that fell to 4–6 minutes without Guard and 3 with Guard. Pursuit and buff timers
 accelerate with healing. Deterministic timing and direct access to the next turn along the route
 give the simulation a substantial advantage. Blocking also changes the sequence of combat rolls
 and loot. These figures are useful for comparing builds, with human difficulty still an open question.
+
+The same party on other settings, without Guard:
+
+| Setting | Seed 1: fallen, blackouts | Seed 7: fallen, blackouts |
+| --- | ---: | ---: |
+| Wanderer | 2, 0 | 0, 0 |
+| Ironclad | 23, 0 | 91, 16 |
+| Second descent after a victory | 27, 0 | 95, 18 |
 
 ## Scope and remaining limits
 
@@ -77,7 +94,9 @@ guardian return fire, charged attacks, spell growth and faster camp time change 
 Browser checks used Chromium with emulated viewport sizes. Mobile hardware,
 Safari and Firefox remain unverified.
 
-The original art now includes 28 creature designs. Many species still share a silhouette.
+The original art includes 28 creature designs for 369 species, so many still share a silhouette.
+The score was checked by rendering every scene offline and measuring its loudness and peaks, not by ear.
+Controller support follows the standard mapping and was tested without a physical controller.
 Local light is an approximation with directional falloff, so closely spaced rooms can share a little
 light. Export a file from the menu to retain more than three campaigns.
 Waypoint paths ignore moving enemies. They can lead to a known obstacle, but avoid crossing it.

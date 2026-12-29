@@ -49,8 +49,11 @@ export class Hud {
       $('#view-wrap').append(el);
       setTimeout(() => el.remove(), 800);
     });
+    game.on('banner', (title, sub, text) => this.banner(title, sub, text));
     game.on('mode', (mode) => {
       this.updated = false;
+      this.met = null;
+      $('#banner').hidden = true;
       $('[data-ui="map"]').disabled = mode !== 'dungeon';
       this.hint = null;
       $('#encounter').hidden = $('#flank').hidden = $('#bearing').hidden = true;
@@ -66,6 +69,19 @@ export class Hud {
     this.logEl.append(li);
     while (this.logEl.children.length > 80) this.logEl.firstChild.remove();
     this.logEl.scrollTop = this.logEl.scrollHeight;
+  }
+
+  // A floor's name on arrival, a stair guardian's when it first bars the way.
+  banner(title, sub = '', text = '', cls = '') {
+    const el = $('#banner');
+    el.className = cls;
+    el.replaceChildren(h('small', {}, sub), h('strong', {}, title), text ? h('span', {}, text) : '');
+    el.hidden = false;
+    el.style.animation = 'none';
+    void el.offsetWidth;   // restart the fade
+    el.style.animation = '';
+    clearTimeout(this.bannerOut);
+    this.bannerOut = setTimeout(() => { el.hidden = true; }, 4200);
   }
 
   icon(kind) { return this.ui.assets.iconUrl(kind, this.ui.manifest); }
@@ -186,7 +202,7 @@ export class Hud {
     }
     const objective = $('#objective');
     objective.classList.toggle('pinned', !!this.route && !g.resting);
-    label(objective, g.resting ? `Resting · time ×${CAMP_SPEED}` : this.route || goal);
+    label(objective, g.resting ? `Resting · time ×${CAMP_SPEED}` : this.route ? (g.travelling ? 'Walking · ' : '') + this.route : goal);
 
     const enemy = g.monsterAhead(3);
     const incoming = enemy && canStrike(lv, enemy, p) && onTarget(enemy, p) && enemy.held <= 0;
@@ -202,6 +218,10 @@ export class Hud {
     guard.style.setProperty('--cooldown', 100 * cooldown / GUARD_COOLDOWN + '%');
     label($('#guard span'), guarding ? 'Guarding' : cooldown ? seconds(cooldown) : 'Guard');
     $('#encounter').hidden = !enemy;
+    if (enemy?.guardian && this.met !== enemy.id) {
+      this.met = enemy.id;
+      this.banner(enemy.name, lv.meta.finalBossId === enemy.id ? 'At the bottom of the world' : 'Stair guardian', '', 'foe');
+    }
     if (enemy) {
       const distance = Math.abs(p.x - enemy.x) + Math.abs(p.y - enemy.y);
       label($('#enemy-name'), enemy.name);

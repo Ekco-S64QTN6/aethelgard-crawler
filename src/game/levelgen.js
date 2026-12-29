@@ -210,7 +210,19 @@ function planRuins(floor, rng, data) {
 }
 
 // ── Feature pass ────────────────────────────────────────────────────────────
-export function buildLevel(L, data, seed = 1) {
+// Once the Heart is dead the party may go down again. A later descent (cycle
+// 1, 2, ...) starts at the strength of the lower floors and climbs from there.
+export function depthOf(L, cycle = 0) { return cycle ? Math.min(TOTAL_LEVELS, 44 + Math.ceil(L * 0.45)) : L; }
+
+export function harden(m, cycle) {
+  if (!cycle) return m;
+  m.hp = m.maxHp = Math.round(m.maxHp * (1 + 0.2 * cycle));
+  m.atk += cycle;
+  m.gold = Math.round(m.gold * (1 + 0.25 * cycle));
+  return m;
+}
+
+export function buildLevel(L, data, seed = 1, cycle = 0) {
   const info = levelInfo(L, data);
   const rng = new Rng(hashStr(`aethelgard:${seed}:${L}`));
   const plan = info.kind === 'ruins'
@@ -268,7 +280,7 @@ export function buildLevel(L, data, seed = 1) {
   }
 
   // Monsters from the layout.
-  const depth = L;
+  const depth = depthOf(L, cycle);
   for (const s of plan.spots) {
     if (!s.monster || !data.monsters[s.monster]) continue;
     if (used.has(ckey(s.x, s.y))) continue;
@@ -311,10 +323,10 @@ export function buildLevel(L, data, seed = 1) {
   for (const s of plan.spots) {
     const k = ckey(s.x, s.y);
     if (s.type === 'treasure' && !used.has(k)) {
-      lv.ensureCell(s.x, s.y).chest = { opened: false, tier: lootTier(L), extra: [] };
+      lv.ensureCell(s.x, s.y).chest = { opened: false, tier: lootTier(depth), extra: [] };
       used.add(k);
     } else if (s.type === 'trap' && !used.has(k)) {
-      lv.ensureCell(s.x, s.y).plate = { kind: 'trap', armed: true, dmg: 1 + Math.floor(L / 12), hidden: false };
+      lv.ensureCell(s.x, s.y).plate = { kind: 'trap', armed: true, dmg: 1 + Math.floor(depth / 12), hidden: false };
       used.add(k);
     } else if (s.type === 'shrine') {
       const f = shrineFace(s.x, s.y);
@@ -407,7 +419,7 @@ export function buildLevel(L, data, seed = 1) {
   }
 
   // Loose loot, a band lore item, and this level's share of the Lore Codex.
-  const tier = lootTier(L);
+  const tier = lootTier(depth);
   for (let i = 0, n = rng.range(1, 3); i < n; i++) {
     const it = rollLoot(data.items.loot.consumable, tier, rng);
     const spot = farSpot(lv, rng, allRegion, used, 1);
@@ -423,12 +435,37 @@ export function buildLevel(L, data, seed = 1) {
   if (info.kind === 'spine' && BAND_LORE_ITEM[theme] && info.floor % 5 === 3) stash(BAND_LORE_ITEM[theme]);
   if (isFinal) stash('spine_memory');
   for (const n of niches) if (!n.items.length) n.items.push({ key: rollLoot(data.items.loot.gear, tier, rng) || 'aeridor_shard', n: 1 });
+  if (info.kind === 'spine' && !isFinal) digPit(lv, new Rng(hashStr(`pit:${seed}:${L}`)), fromStart, used);
 
+  for (const m of lv.monsters) harden(m, cycle);
   computeLey(lv, theme, L);
   return lv;
 }
 
 // ── Helpers ─────────────────────────────────────────────────────────────────
+// On about half the floors one corner of a hall has fallen in: a way down that
+// skips the guardian. The corner must be empty, with nothing to use on its
+// walls and open floor on the diagonal, so walking around it is always possible.
+function digPit(lv, rng, fromStart, used) {
+  if (!rng.chance(0.5)) return;
+  const opts = [];
+  for (let y = 1; y < lv.h - 1; y++) for (let x = 1; x < lv.w - 1; x++) {
+    if (fromStart[lv.idx(x, y)] < 5 || used.has(ckey(x, y)) || lv.monsterAt(x, y)) continue;
+    const c = lv.cell(x, y);
+    if (c && (c.items.length || Object.keys(c).length > 1)) continue;
+    const nb = lv.openNeighbors(x, y);
+    if (nb.length !== 2 || (nb[0][2] + 2) % 4 === nb[1][2]) continue;
+    const plain = (ax, ay) => { const n = lv.cell(ax, ay); return !lv.isSolid(ax, ay) && !n?.door && !n?.gate && !n?.stairs && !n?.plate; };
+    if (![...nb, [nb[0][0] + nb[1][0] - x, nb[0][1] + nb[1][1] - y]].every(([ax, ay]) => plain(ax, ay))) continue;
+    if ([0, 1, 2, 3].some((d) => {
+      const f = lv.face(x + DX[d], y + DY[d], (d + 2) & 3);
+      return (f && f.kind !== 'sconce') || lv.cell(x + DX[d], y + DY[d])?.secret;
+    })) continue;
+    opts.push([x, y]);
+  }
+  if (opts.length) lv.ensureCell(...rng.pick(opts)).pit = true;
+}
+
 // A solid block next to (cx, cy) or a nearby open block whose only open
 // neighbour is that block: carving stairs there leaves every route intact.
 // Returns { sx, sy } (stairs) and { fx, fy } (the block in front), d = the

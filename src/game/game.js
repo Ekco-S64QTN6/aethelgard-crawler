@@ -1,10 +1,12 @@
 // Game state and rules: the glue between the engine (grid, movement,
 // renderer) and Aethelgard's content (party, combat, magic, levels, town).
-import { DX, DY, ckey, DIR_NAMES } from '../engine/grid.js';
+import { DX, DY, ckey, DIR_NAMES, opposite } from '../engine/grid.js';
 import { Mover, FORWARD } from '../engine/movement.js';
 import { Rng, rng as globalRng } from '../core/rng.js';
-import { buildLevel, levelInfo, TOTAL_LEVELS, RUINS_FLOORS, rollLoot, lootTier, computeLey } from './levelgen.js';
-import { makeMonster, updateMonsters, canStrike, onTarget, specialAttack } from './monsters.js';
+import { buildLevel, levelInfo, TOTAL_LEVELS, RUINS_FLOORS, rollLoot, lootTier, computeLey, depthOf, harden } from './levelgen.js';
+import { makeMonster, updateMonsters, canStrike, onTarget, specialAttack, strikePower } from './monsters.js';
+import { countDeed, describeJob, postJobs } from './bounties.js';
+import { knownRoute } from './navigation.js';
 import { itemDef, itemKind } from './items.js';
 import {
   maxHp, maxMp, gainXp, addToPack, removeFromPack, packHas, attackCooldown, reach, klass, title, advance, exchangeItems,
@@ -24,6 +26,18 @@ const REACH_DOOR = 1.6;     // a door one block ahead
 export const GUARD_WINDOW = 0.65;
 export const GUARD_COOLDOWN = 4;
 export const CAMP_SPEED = 4;
+export const DEATH_TIME = 0.75;   // how long a slain creature takes to crumble
+export const LID_TIME = 0.45;     // an opened chest shows its lid, then crumbles too
+const AUTOSAVE = 60;              // seconds of play between saves on one floor
+const LIFT_EVERY = 5;             // the Resonance Lift stops at Deep 1, 5, 10, ...
+
+// Chosen with the party and changeable at any time: only how hard blows land
+// and what they teach. Layouts, loot and creatures are the same for everyone.
+export const DIFFICULTIES = {
+  wanderer: { name: 'Wanderer', hurt: 0.65, xp: 1, desc: 'Foes and traps hit a third softer. For the story and the map.' },
+  adventurer: { name: 'Adventurer', hurt: 1, xp: 1, desc: 'The intended descent.' },
+  ironclad: { name: 'Ironclad', hurt: 1.4, xp: 1.2, desc: 'Foes and traps hit 40% harder. Heroes learn 20% faster.' },
+};
 
 export class Game {
   constructor(data, { seed = (Date.now() & 0x7fffffff), rng = globalRng } = {}) {
@@ -48,12 +62,15 @@ export class Game {
     this.guardUntil = 0;
     this.guardReady = 0;
     this.hand = null;         // item held on the cursor: { key, n }
-    this.flags = { flame: false, altar: false, symbolGiven: false, liftStops: [], kills: {}, seenMonsters: {}, pagesFound: [], setsDone: [], quests: {}, fountainUsed: false };
+    this.flags = { flame: false, altar: false, symbolGiven: false, liftStops: [], kills: {}, seenMonsters: {}, pagesFound: [], setsDone: [], quests: {}, fountainUsed: false,
+      difficulty: 'adventurer', stats: {} };
     this.deepest = 0;
     this.resting = false;
     this.viewTint = null;     // { rgb:[r,g,b], t }
     this.shake = 0;
     this.lastRoom = null;
+    this.travelling = false;  // walking to the pinned waypoint
+    this.saveIn = AUTOSAVE;
     this.input = [];          // buffered movement commands
     this.emit('reset');
   }
@@ -62,12 +79,50 @@ export class Game {
   on(ev, fn) { (this.listeners[ev] ||= []).push(fn); }
   emit(ev, ...a) { for (const fn of this.listeners[ev] || []) fn(...a); }
   log(msg, cls = '') { this.emit('log', msg, cls); }
-  sfx(name) { this.emit('sfx', name); }
+  // `at` is the square a sound comes from; without one it belongs to the party.
+  sfx(name, at = null, opts = null) { this.emit('sfx', name, at, opts); }
+
+  get cycle() { return this.flags.cycle || 0; }
+
+  get hardship() { return DIFFICULTIES[this.flags.difficulty] || DIFFICULTIES.adventurer; }
+
+  // The chronicle, and the jobs on Oakhaven's notice board. Saves from before
+  // either existed start counting now.
+  count(what, n = 1) {
+    const s = this.flags.stats ||= {};
+    s[what] = (s[what] || 0) + n;
+  }
+
+  deed(type, detail) {
+    for (const job of countDeed(this, type, detail)) {
+      this.log(`Notice board: “${describeJob(job).text}” Done. Collect your pay in Oakhaven.`, 'good');
+      this.sfx('coin');
+    }
+  }
+
+  claimJob(serial) {
+    const board = this.flags.bounties;
+    const job = board?.jobs.find((j) => j.serial === serial);
+    if (this.mode !== 'town' || !job || job.have < job.n) return false;
+    if (job.item && !this.stow({ key: job.item, n: 1 })) {
+      this.log('Free a pack slot to take the whole reward.', 'bad');
+      return false;
+    }
+    board.jobs.splice(board.jobs.indexOf(job), 1);
+    board.paid++;
+    this.gold += job.gold;
+    for (const c of this.party) for (const m of gainXp(c, job.xp, this.data)) this.log(m, 'good');
+    this.log(`${describeJob(job).from} pays ${job.gold} gold. (+${job.xp} XP each)`, 'good');
+    this.sfx('coin');
+    postJobs(this);
+    return true;
+  }
 
   // ── Setup ─────────────────────────────────────────────────────────────────
-  startNew(party, slot = 0) {
+  startNew(party, slot = 0, difficulty = 'adventurer') {
     this.resetCampaign();
     this.saveSlot = slot;
+    this.flags.difficulty = difficulty;
     this.party = party;
     this.gold = 30;
     this.goTown('You arrive in Oakhaven, where the Trade Road meets the Whisperwood edge. Grey, damp, watchful. The smell of woodsmoke and wet earth.');
@@ -80,23 +135,33 @@ export class Game {
     this.resting = false;
     this.mode = 'town';
     this.level = null;
+    this.travelling = false;
     if (returning) this.flags.fountainUsed = false;
+    postJobs(this);
     this.emit('ambient', null);
     if (msg) this.log(msg, 'lore');
     this.emit('mode', 'town');
   }
 
-  // arrive: 'up' = came down the stairs (start at the up stairs), 'down' = climbed up.
+  // arrive: 'up' = came down the stairs (start at the up stairs), 'down' =
+  // climbed up, 'lift' = stepped off the Resonance Lift, 'fall' = through a pit.
   enterLevel(L, arrive = 'up') {
     this.stopStrike();
+    this.travelling = false;
+    this.saveIn = AUTOSAVE;
     this.guardUntil = 0;
     this.input.length = 0;
     this.L = L;
-    if (!this.levels.has(L)) this.levels.set(L, buildLevel(L, this.data, this.seed));
+    if (!this.levels.has(L)) this.levels.set(L, buildLevel(L, this.data, this.seed, this.cycle));
     this.level = this.levels.get(L);
     const lv = this.level;
     const m = lv.meta;
-    if (arrive === 'down' && m.down) {
+    this.ensureLift(lv);
+    if (arrive === 'lift' && m.lift) {
+      this.mover.place(m.lift.x, m.lift.y, opposite(m.lift.dir));
+    } else if (arrive === 'fall') {
+      this.mover.place(...this.landing(lv));
+    } else if (arrive === 'down' && m.down) {
       const [sx, sy] = m.down;
       const [fx, fy, d] = lv.openNeighbors(sx, sy)[0];
       this.mover.place(fx, fy, d);
@@ -105,23 +170,111 @@ export class Game {
     }
     this.mode = 'dungeon';
     this.resting = false;
+    const fresh = L > this.deepest;
     this.deepest = Math.max(this.deepest, L);
-    if (m.kind === 'spine' && (m.floor === 1 || m.floor % 5 === 0) && !this.flags.liftStops.includes(L)) {
+    if (m.lift && !this.flags.liftStops.includes(L)) {
       this.flags.liftStops.push(L);
-      this.log(`The Resonance Lift will now stop here (Ironvein Deep ${m.floor}).`, 'good');
+      this.log(`The Resonance Lift will now stop here (Ironvein Deep ${m.floor}). Its door is close to the stairs.`, 'good');
     }
     this.lastRoom = null;
+    this.lid = null;
     this.floorMapDirty = true;
     this.log(`${m.name}`, 'title');
     this.log(m.flavor, 'lore');
     this.emit('mode', 'dungeon');
     this.emit('ambient', m.theme);
+    const [place, title] = m.name.split(': ');
+    this.emit('banner', title || place, title ? place : '', fresh ? m.flavor : '');
     this.markSeen();
+    if (fresh) this.deed('depth', L);
     this.emit('save');
   }
 
+  // ── The Resonance Lift ────────────────────────────────────────────────────
   liftStops() {
     return [1, ...this.flags.liftStops.filter((l) => l > RUINS_FLOORS)];
+  }
+
+  // The lift opens on a wall beside the arrival stairs. Placing it on entry
+  // rather than in the generator also gives one to floors in older saves.
+  ensureLift(lv) {
+    const { kind, floor, start } = lv.meta;
+    if (kind !== 'spine' || (floor !== 1 && floor % LIFT_EVERY)) return;
+    const at = (x, y, d) => ({ x, y, dir: d });
+    for (const [key, f] of lv.faces) {
+      if (f.kind !== 'lift') continue;
+      const [wx, wy, side] = key.split(',').map(Number);
+      lv.meta.lift = at(wx + DX[side], wy + DY[side], opposite(side));
+      return;
+    }
+    const plain = (x, y) => { const c = lv.cell(x, y); return !lv.isSolid(x, y) && !c?.stairs && !c?.door && !c?.gate && !c?.pit; };
+    const dist = lv.bfs(start.x, start.y, plain);
+    let best = null;
+    for (let y = 1; y < lv.h - 1; y++) for (let x = 1; x < lv.w - 1; x++) {
+      const r = dist[lv.idx(x, y)];
+      if (r < 0 || (best && r >= best.r)) continue;
+      // Beside the party first, then straight ahead: never behind, at the stairs.
+      for (const turn of [1, 3, 0]) {
+        const d = (start.dir + turn) & 3, wx = x + DX[d], wy = y + DY[d];
+        if (!lv.isSolid(wx, wy) || lv.face(wx, wy, opposite(d)) || lv.cell(wx, wy)?.secret) continue;
+        best = { ...at(x, y, d), r, wx, wy };
+        break;
+      }
+    }
+    if (!best) return;
+    lv.setFace(best.wx, best.wy, opposite(best.dir), { kind: 'lift', tex: 'lift' });
+    lv.meta.lift = at(best.x, best.y, best.dir);
+  }
+
+  // Where the lift can go from here: Oakhaven (0) and every other known stop.
+  liftRoutes() {
+    return [0, ...this.liftStops().filter((l) => l > RUINS_FLOORS && l !== this.L)];
+  }
+
+  rideLift(L) {
+    const lift = this.level?.meta.lift;
+    if (this.mode !== 'dungeon' || !lift || this.mover.x !== lift.x || this.mover.y !== lift.y || !this.liftRoutes().includes(L)) return false;
+    if (this.threatNear()) { this.log('The lift will not close its doors with enemies this near.', 'bad'); return false; }
+    this.sfx('lift');
+    if (L) this.enterLevel(L, 'lift');
+    else this.goTown('The Resonance Lift hums a rising fifth. Grey daylight, wet grass, and the road back to Oakhaven.');
+    return true;
+  }
+
+  // ── Pits ──────────────────────────────────────────────────────────────────
+  // A fall skips the stair guardian at the price of a bruised party and an
+  // unknown landing. It always leaves everyone alive, on this side of the locks.
+  fall() {
+    this.sfx('fall');
+    this.log('The floor is gone. You drop into the dark.', 'bad');
+    this.count('pits');
+    this.enterLevel(this.L + 1, 'fall');
+    this.shake = 1;
+    this.sfx('quake');
+    for (const c of this.party) {
+      if (!c.alive) continue;
+      const loss = Math.min(Math.ceil(c.hp) - 1, Math.ceil(maxHp(c, this.data) * 0.12 * this.hardship.hurt));
+      if (loss <= 0) continue;
+      c.hp -= loss;
+      c.flash = 1;
+    }
+    this.log('You land hard among old stone. Bruised, and one floor deeper.', 'bad');
+  }
+
+  landing(lv) {
+    const { start } = lv.meta;
+    const free = (x, y) => { const c = lv.cell(x, y); return !lv.isSolid(x, y) && !c?.stairs && !c?.pit && !c?.gate && !c?.door?.locked; };
+    const dist = lv.bfs(start.x, start.y, free);
+    const spots = [];
+    for (let y = 1; y < lv.h - 1; y++) for (let x = 1; x < lv.w - 1; x++) {
+      const c = lv.cell(x, y);
+      if (dist[lv.idx(x, y)] < 3 || c?.door || c?.plate || c?.chest) continue;
+      if (lv.monsters.some((m) => m.alive && Math.abs(m.x - x) + Math.abs(m.y - y) < 5)) continue;
+      spots.push([x, y]);
+    }
+    if (!spots.length) return [start.x, start.y, start.dir];
+    const [x, y] = this.rng.pick(spots);
+    return [x, y, lv.openNeighbors(x, y)[0][2]];
   }
 
   // ── Per-frame update ──────────────────────────────────────────────────────
@@ -135,9 +288,12 @@ export class Game {
 
   tick(dt) {
     this.time += dt;
+    this.count('time', dt);
     const finished = this.mover.update(dt);
     if (finished) this.markSeen();
+    if (!this.mover.busy && this.level.cell(this.mover.x, this.mover.y)?.pit) this.fall();
     if (!this.mover.busy && this.input.length) this.runCommand(this.input.shift());
+    else if (this.travelling && !this.mover.busy) this.travelStep();
     // A buffered step can leave the dungeon or trigger a fatal trap.
     if (this.mode !== 'dungeon') return;
     if (this.striking) {
@@ -190,6 +346,12 @@ export class Game {
     if (this.viewTint) { this.viewTint.t -= dt; if (this.viewTint.t <= 0) this.viewTint = null; }
     this.shake = Math.max(0, this.shake - dt * 2);
     if (this.resting) this.restTick(dt);
+    // Keep the last quiet minute, never a moment in the middle of a fight.
+    this.saveIn -= dt;
+    if (this.saveIn <= 0 && !this.threatNear()) {
+      this.saveIn = AUTOSAVE;
+      this.emit('save');
+    }
   }
 
   // ── Resting ───────────────────────────────────────────────────────────────
@@ -239,6 +401,7 @@ export class Game {
   // ── Movement ──────────────────────────────────────────────────────────────
   command(cmd) {
     if (this.mode !== 'dungeon') return;
+    this.travelling = false;
     this.stopStrike();
     this.stopRest();
     if (this.mover.busy) { if (this.input.length < 2) this.input.push(cmd); return; }
@@ -248,6 +411,58 @@ export class Game {
   runCommand(cmd) {
     if (cmd.turn) { this.mover.turn(cmd.turn); return; }
     this.step(cmd.move);
+  }
+
+  // ── Travel ────────────────────────────────────────────────────────────────
+  // Walk to the pinned waypoint over known ground. Any other command, damage
+  // or creature in the way hands control back.
+  dangerInSight() {
+    if (this.threatNear()) return true;
+    for (let i = 0; i < 4; i++) if (this.monsterAhead(3, i)) return true;
+    return false;
+  }
+
+  travel() {
+    if (this.mode !== 'dungeon') return false;
+    if (this.travelling) { this.travelling = false; return false; }
+    const lv = this.level;
+    if (!lv.waypoint) { this.log('Pin a destination on the map first (M).'); return false; }
+    const path = knownRoute(lv, this.mover, lv.waypoint);
+    if (!path) { this.log('No clear way there over ground you know.', 'bad'); return false; }
+    if (this.dangerInSight()) { this.log('Not with enemies this near.', 'bad'); return false; }
+    this.stopStrike();
+    this.stopRest();
+    this.input.length = 0;
+    this.travelling = true;
+    return true;
+  }
+
+  stopTravel(msg, cls) {
+    if (!this.travelling) return;
+    this.travelling = false;
+    if (msg) this.log(msg, cls);
+  }
+
+  travelStep() {
+    const lv = this.level, P = this.mover, point = lv.waypoint;
+    if (this.dangerInSight()) return this.stopTravel('Something moves. You stop.', 'bad');
+    const path = point && knownRoute(lv, P, point);
+    if (!path) return this.stopTravel('The way is barred.');
+    if (!path.length) {
+      // Face the wall mechanism the waypoint names.
+      if (point.dir === undefined || point.dir === P.dir) return this.stopTravel();
+      return this.runCommand({ turn: ((point.dir - P.dir) & 3) === 3 ? -1 : 1 });
+    }
+    const rel = (path[0].dir - P.dir) & 3;
+    if (rel) return this.runCommand({ turn: rel === 3 ? -1 : 1 });
+    const { x, y } = path[0], c = lv.cell(x, y);
+    // Stop in front of stairs, locks and pits: entering is the player's choice.
+    if (c?.stairs || c?.door?.locked || c?.pit || (c?.gate && !c.gate.target) || (c?.plate?.armed && !c.plate.hidden)) return this.stopTravel();
+    if (lv.barrierAt(x, y)) {
+      if (!lv.barrierAt(x, y).target) this.clickBarrier(x, y);
+      return;
+    }
+    this.runCommand({ move: FORWARD });
   }
 
   step(rel) {
@@ -269,6 +484,7 @@ export class Game {
       return;
     }
     this.sfx('step');
+    this.count('steps');
     this.onArrive(nx, ny);
   }
 
@@ -313,7 +529,7 @@ export class Game {
     this.log('Click. Darts hiss out of the walls.', 'bad');
     for (const c of this.party) {
       if (!c.alive || !this.rng.chance(0.6)) continue;
-      this.damageChar(c, this.rng.dice(plate.dmg, 6), 'the trap');
+      this.damageChar(c, Math.max(1, Math.round(this.rng.dice(plate.dmg, 6) * this.hardship.hurt)), 'the trap');
       if (this.mode !== 'dungeon') return;
     }
   }
@@ -395,15 +611,16 @@ export class Game {
   }
 
   alert(m) {
-    if (m.guardian && !m.awake && m !== this.monsterAhead(1)) m.tAttack = Math.max(m.tAttack, 1.4);
+    if ((m.guardian || m.shooter) && !m.awake && m !== this.monsterAhead(1)) m.tAttack = Math.max(m.tAttack, 1.4);
     m.awake = true;
   }
 
   damageMonster(m, dmg, by, style = 'spell', crit = false) {
     this.alert(m);
     this.emit('impact', m, dmg, style, this.party.indexOf(by), crit);
+    this.count('dealt', Math.min(m.hp, dmg));
     m.hp -= dmg;
-    m.flash = 1;
+    m.flash = m.recoil = 1;
     if (m.hp <= 0) this.killMonster(m, by);
   }
 
@@ -412,12 +629,16 @@ export class Game {
     const lv = this.level;
     m.alive = false;
     m.hp = 0;
-    this.sfx('monster_die');
+    m.windup = null;
+    m.dying = DEATH_TIME;
+    this.sfx('monster_die', m);
     this.log(`${The(m)} is destroyed.`, 'good');
     this.flags.kills[m.key] = (this.flags.kills[m.key] || 0) + 1;
     this.questEvent(`kill_${m.key}`);
+    this.count('kills');
+    this.deed('hunt', m.family);
     const living = this.party.filter((c) => c.alive);
-    for (const c of living) for (const msg of gainXp(c, m.xp, this.data)) { this.log(msg, 'good'); this.sfx('levelup'); }
+    for (const c of living) for (const msg of gainXp(c, Math.round(m.xp * this.hardship.xp), this.data)) { this.log(msg, 'good'); this.sfx('levelup'); }
     const gb = Math.max(0, ...living.map((c) => this.data.classes.advanced[c.cls]?.[c.adv]?.bonuses?.gil_bonus_pct || 0));
     const gold = Math.round(m.gold * (1 + gb));
     if (gold) { this.gold += gold; this.log(`+${gold} gold.`); this.sfx('coin'); }
@@ -442,6 +663,8 @@ export class Game {
     if (drops.length) this.log('Something clatters to the floor.');
     if (m.guardian) {
       this.questEvent('complete_dungeon');
+      this.count('guardians');
+      this.deed('guardian');
       if (lv.meta.finalBossId === m.id) { this.victory(); return; }
       this.log(lv.meta.kind === 'ruins' ? 'The boss falls. The stair it guarded is clear.' : 'The stair guardian falls. The way down is open.', 'good');
     }
@@ -473,11 +696,14 @@ export class Game {
       return;
     }
     const slots = targetSlots(this.party, p.x, p.y, p.dir, m.x, m.y, this.rng, special?.targets);
-    this.sfx('growl');
+    const far = Math.abs(p.x - m.x) + Math.abs(p.y - m.y) > 1;
+    this.sfx(far ? 'cast' : 'growl', m);
+    if (far) this.emit('shot', m, special);
+    const power = (special?.power ?? 1) * strikePower(m, p) * this.hardship.hurt;
     const attacker = special ? `${The(m)}’s ${special.name}` : The(m);
     for (const slot of slots) {
       const c = this.party[slot];
-      const r = resolveMonsterHit(m, c, this.data, this.rng, special?.power);
+      const r = resolveMonsterHit(m, c, this.data, this.rng, power);
       if (!r.hit) { this.log(`${attacker} misses ${c.name}.`); continue; }
       if (special?.drain) m.hp = Math.min(m.maxHp, m.hp + Math.ceil(Math.min(c.hp, r.dmg) / 3));
       if (special?.condition && r.dmg > 0) c.cond[special.condition] = special.duration;
@@ -487,11 +713,16 @@ export class Game {
     }
   }
 
-  onMonsterMoved() {}
+  // Footfalls carry: a hunter can be heard coming before it is seen.
+  onMonsterMoved(m) {
+    if (m.awake && Math.abs(m.x - this.mover.x) + Math.abs(m.y - this.mover.y) <= 7) this.sfx('step', m, { tread: m.family });
+  }
 
   damageChar(c, dmg, src) {
     if (!c.alive || dmg <= 0) return;
     this.stopRest('The party is attacked!');
+    this.stopTravel('You are hurt, and stop.', 'bad');
+    this.count('taken', Math.min(c.hp, dmg));
     c.hp -= dmg;
     c.flash = 1;
     this.sfx('hurt');
@@ -501,6 +732,7 @@ export class Game {
       c.alive = false;
       c.cond = {};
       this.log(`${c.name} falls to ${src}.`, 'bad');
+      this.count('falls');
       this.sfx('death');
       if (this.party.every((p) => !p.alive)) this.blackout();
     }
@@ -519,13 +751,31 @@ export class Game {
     this.mode = 'blackout';
     for (const c of this.party) { c.xp = Math.floor(c.xp * 0.9); c.alive = true; c.hp = 1; c.cond = {}; }
     this.gold = Math.floor(this.gold * 0.95);
+    this.travelling = false;
+    this.count('blackouts');
     this.emit('mode', 'blackout');
+    this.emit('save');
   }
 
   victory() {
     this.stopStrike();
+    this.travelling = false;
     this.mode = 'victory';
+    this.flags.victory ||= { time: Math.round(this.flags.stats?.time || 0), difficulty: this.flags.difficulty || 'adventurer' };
     this.emit('mode', 'victory');
+    this.emit('save');
+  }
+
+  // The mountain grows a new heart. The party keeps everything it carries and
+  // knows; the dungeon is dug afresh from a new seed, and meets it as equals.
+  descendAgain(seed = (Math.random() * 2 ** 31) | 0) {
+    if (this.mode !== 'town' || !this.flags.victory) return false;
+    this.seed = seed;
+    this.levels = new Map();
+    this.L = this.deepest = 0;
+    Object.assign(this.flags, { cycle: this.cycle + 1, victory: null, liftStops: [], caravan: null, bounties: null });
+    this.goTown('Far below, something that was still begins to beat. The ruins have shifted overnight.', true);
+    return true;
   }
 
   // ── Magic ─────────────────────────────────────────────────────────────────
@@ -571,6 +821,8 @@ export class Game {
     const problem = this.spellProblem(slot, sp);
     if (problem) return this.log(problem);
     this.stopRest();
+    this.travelling = false;
+    this.count('spells');
     c.mp -= sp.mp;
     c.lastSpell = id;
     this.setCooldown(c, 1.2 + sp.power * 0.35);
@@ -580,6 +832,7 @@ export class Game {
     this.sfx('cast');
     if (this.rng.next() < risk) {
       const fb = rollFeedback(this.rng, field);
+      this.count('bleeds');
       this.sfx('leybleed');
       this.log(`Ley-Bleed (${bleedLabel(field)}): ${fb.text}`, 'ley');
       this.viewTint = { rgb: [0.7, 0.9, 1.4], t: 0.6 };
@@ -671,7 +924,7 @@ export class Game {
         break;
       }
       case 'phase_slip': {
-        const dist = lv.bfs(P.x, P.y, (x, y) => lv.passable(x, y) && !lv.cell(x, y)?.stairs);
+        const dist = lv.bfs(P.x, P.y, (x, y) => lv.walkable(x, y));
         const opts = [];
         for (let i = 0; i < dist.length; i++) if (dist[i] >= 3 && dist[i] <= 7) opts.push(i);
         if (opts.length) {
@@ -691,8 +944,8 @@ export class Game {
       case 'echo': {
         for (let d = 0; d < 4; d++) {
           const x = P.x + DX[(P.dir + d) & 3], y = P.y + DY[(P.dir + d) & 3];
-          if (lv.passable(x, y) && !lv.cell(x, y)?.stairs) {
-            const m = makeMonster(this.data, 'aeridorian_echo', x, y, this.L);
+          if (lv.walkable(x, y)) {
+            const m = harden(makeMonster(this.data, 'aeridorian_echo', x, y, depthOf(this.L, this.cycle)), this.cycle);
             m.awake = true;
             lv.monsters.push(m);
             break;
@@ -721,6 +974,7 @@ export class Game {
   // different context action, even when the target dies on the first swing.
   holdStrike(action) {
     if (!action?.target) return;
+    this.travelling = false;
     this.striking = action.target;
     this.nextStrike = this.time + (action.run ? 0.33 : 0);
     action.run?.();
@@ -770,10 +1024,11 @@ export class Game {
       return { label: c.gate ? 'Inspect gate' : bar.locked ? 'Unlock door' : 'Open door', run: () => this.clickBarrier(x, y) };
     }
     if (c?.stairs) return { label: c.stairs === 'up' ? 'Ascend' : 'Descend', run: () => this.takeStairs(c.stairs) };
+    if (c?.pit) return { label: 'Jump down', run: () => this.command({ move: FORWARD }) };
     const face = (p.dir + 2) & 3;
     const f = lv.face(x, y, face);
     if (f) {
-      const labels = { lever: 'Pull lever', button: 'Press button', inscription: 'Read inscription', shrine: 'Visit shrine',
+      const labels = { lever: 'Pull lever', button: 'Press button', inscription: 'Read inscription', shrine: 'Visit shrine', lift: 'Board the lift',
         crystal: this.partyHasSymbol() && !f.sealed ? 'Seal crystal' : 'Touch crystal', sconce: 'Inspect sconce' };
       return { label: labels[f.kind], run: () => this.clickFace({ x, y, face, u: 0.5, v: 0.5 }) };
     }
@@ -802,7 +1057,7 @@ export class Game {
     const route = (x, y, kind, sound, facing = p.dir) => {
       const dist = lv.bfs(x, y, (tx, ty) => {
         const c = lv.cell(tx, ty);
-        return !lv.isSolid(tx, ty) && !c?.stairs && !c?.door?.locked && !(c?.gate && !c.gate.target);
+        return !lv.isSolid(tx, ty) && !c?.stairs && !c?.pit && !c?.door?.locked && !(c?.gate && !c.gate.target);
       });
       const steps = dist[lv.idx(p.x, p.y)];
       if (steps < 0) return null;
@@ -940,10 +1195,13 @@ export class Game {
         if (c.secret) { c.items.push(...c.secret.items); c.secret = null; }
         computeLey(lv, lv.meta.theme, this.L);
         this.sfx('gate');
+        this.count('niches');
+        this.deed('niche');
         this.log('Click. A section of wall grinds aside, revealing a hidden niche.', 'good');
         return;
       }
       case 'crystal': return this.clickCrystal(f);
+      case 'lift': this.emit('lift'); return;
       case 'shrine': return this.clickShrine(f);
       case 'inscription':
         if (!inRect(0.1, 0.9, 0.15, 0.85)) return this.log('Cold stone.');
@@ -956,10 +1214,12 @@ export class Game {
 
   clickCrystal(f) {
     if (f.sealed) { this.log('The crystal is dark and quiet. Silenced.'); return; }
+    if (!f.touched) this.deed('crystal');
     this.questEvent('look_crystals');
     if (this.hand?.key === 'symbol_of_the_silent_ones' || this.partyHasSymbol()) {
-      f.sealed = true;
+      f.sealed = f.touched = true;
       f.tex = 'crystal_sealed';
+      this.count('sealed');
       computeLey(this.level, this.level.meta.theme, this.L);
       this.sfx('seal');
       this.log('You press the Symbol to the fracture. Flame, stone, silence. The crystal goes dark, and the Bleed here ebbs.', 'good');
@@ -1017,8 +1277,11 @@ export class Game {
   openChest(x, y) {
     const c = this.level.cell(x, y);
     if (!c || !c.chest) return;
-    if (c.chest.opened) { this.log('The chest is empty.'); return; }
+    if (c.chest.opened) return;
     c.chest.opened = true;
+    this.lid = { x, y, at: this.time };   // the view plays it out; only the loot stays
+    this.count('chests');
+    this.deed('chest');
     const t = c.chest.tier;
     const loot = [rollLoot(this.data.items.loot.gear, t, this.rng), rollLoot(this.data.items.loot.consumable, t, this.rng), rollLoot(this.data.items.loot.consumable, t, this.rng), ...c.chest.extra].filter(Boolean);
     const gold = this.rng.range(10, 30) * (1 + Math.floor(this.L / 5));
@@ -1033,6 +1296,7 @@ export class Game {
     const c = lv.ensureCell(x, y);
     if (this.hand) {
       if (lv.isSolid(x, y) || lv.barrierAt(x, y)) return;
+      if (c.pit) return this.log('It would be gone for good down there.');
       c.items.push(this.hand);
       this.log(`Dropped ${itemDef(this.hand.key).name}.`);
       this.hand = null;

@@ -49,6 +49,10 @@ function light(dist) {
   return k;
 }
 
+// Bright stone beside a torch keeps its texture: above 215 the light is
+// squeezed instead of cut off at white.
+const soft = (v) => (v <= 215 ? v : 255 - 1600 / (v - 175));
+
 export class Renderer {
   constructor(width = 320, height = 200) {
     this.W = width;
@@ -78,13 +82,13 @@ export class Renderer {
   prepareLights(level, px, py, sprites) {
     this.lights = [];
     for (const [key, f] of level.faces) {
-      const cool = f.kind === 'crystal' && !f.sealed;
+      const cool = (f.kind === 'crystal' && !f.sealed) || f.kind === 'lift';
       if (!cool && f.kind !== 'sconce' && !(f.kind === 'shrine' && !f.used)) continue;
       const [mx, my, d] = key.split(',').map(Number);
       const x = mx + 0.5 + DX[d] * 0.64, y = my + 0.5 + DY[d] * 0.64;
       if (Math.abs(x - px) > 7 || Math.abs(y - py) > 7) continue;
       const phase = mx * 3 + my * 5 + this.time * (cool ? 2 : 9);
-      const power = cool ? 0.96 + 0.09 * Math.sin(phase) : 1 + 0.08 * Math.sin(phase) + 0.05 * Math.sin(phase * 3.6);
+      const power = f.kind === 'lift' ? 0.5 + 0.05 * Math.sin(phase) : cool ? 0.96 + 0.09 * Math.sin(phase) : 1 + 0.08 * Math.sin(phase) + 0.05 * Math.sin(phase * 3.6);
       this.lights.push({ x, y, dx: DX[d], dy: DY[d], cool, power });
     }
     for (const { x, y, glow } of sprites) {
@@ -125,7 +129,7 @@ export class Renderer {
     const R = (r * kk + (r + 45) * a) * t[0] + f[0] * fog;
     const G = (g * kk + (g + 38) * (a * 0.47 + bLight * 0.68)) * t[1] + f[1] * fog;
     const B = (b * kk + (b + 40) * (a * 0.13 + bLight)) * t[2] + f[2] * fog;
-    return (0xff000000 | (Math.min(255, B) << 16) | (Math.min(255, G) << 8) | Math.min(255, R)) >>> 0;
+    return (0xff000000 | (soft(B) << 16) | (soft(G) << 8) | soft(R)) >>> 0;
   }
 
   render(level, cam, sprites = [], floorMap = null) {
@@ -267,6 +271,8 @@ export class Renderer {
     const du = deco ? Math.min(deco.w - 1, Math.floor(hit.u * deco.w)) : 0;
     const span = bot - top;
     const glow = deco && (deco === T.decor.sconce || deco === T.decor.crystal || deco === T.decor.crystal_cracked);
+    // Pale or wall-sized pieces burn out at the brightness small fittings need.
+    const pale = deco && (deco === T.decor.lift || deco === T.decor.seal_sealed || deco === T.decor.seal_awake);
     for (let y = y0; y < y1; y++) {
       const i = y * W + x;
       if (depth[i] <= perp) continue;
@@ -279,7 +285,7 @@ export class Renderer {
       const onDecal = (dc >>> 24) > 128;
       const edge = Math.min(1, 0.5 + 4.2 * Math.min(v, 1 - v));
       const local = 1.35 - 3.5 * (v - 0.42) ** 2;
-      const mul = onDecal ? (glow ? 1.55 : 1.25) : sideMul * edge;
+      const mul = onDecal ? (glow ? 1.55 : pale ? 0.72 : 1.12) : sideMul * edge;
       buf[i] = this.shade(onDecal ? dc : c, k, mul, onDecal ? 0.35 : local);
       depth[i] = perp;
     }
@@ -326,6 +332,8 @@ export class Renderer {
     if (!this.backdrop) this.shadow(scx, hz + CAM_H * focal / dep - hgt * 0.025, wid * (s.lift ? 0.32 : 0.47), dep);
     this.illuminate(s.x, s.y);
     const tint = s.tint || null, flash = s.flash || 0;
+    // A slain creature crumbles texel by texel, glowing along the edge.
+    const gone = s.dissolve ? s.dissolve * 1.12 : 0;
     for (let x = x0; x < x1; x++) {
       const u = Math.min(tex.w - 1, Math.floor(((x + 0.5 - (scx - wid / 2)) / wid) * tex.w));
       const uu = s.mirror ? tex.w - 1 - u : u;
@@ -335,6 +343,11 @@ export class Renderer {
         const v = Math.min(tex.h - 1, Math.floor(((y + 0.5 - top) / hgt) * tex.h));
         let c = tex.px[v * tex.w + uu];
         if ((c >>> 24) < 128) continue;
+        if (gone) {
+          const grain = (Math.imul((v >> 1) * 113 + (uu >> 1), 2654435761) >>> 16) / 65536 * 0.72 + (v / tex.h) * 0.28;
+          if (grain < gone) continue;
+          if (grain < gone + 0.1) { buf[i] = s.ember || 0xff62b4ff; depth[i] = dep; continue; }
+        }
         if (tint || flash) {
           let r = c & 255, g = (c >>> 8) & 255, b = (c >>> 16) & 255;
           if (tint) { r *= tint[0]; g *= tint[1]; b *= tint[2]; }

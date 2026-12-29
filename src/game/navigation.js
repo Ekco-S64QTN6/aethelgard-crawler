@@ -34,6 +34,7 @@ export function landmarks(lv) {
     if (c.gate && !c.gate.target) add('gate', 'Portcullis');
     if (c.chest && !c.chest.opened) add('chest', 'Unopened chest');
     if (c.plate?.armed && !c.plate.hidden) add('trap', 'Pressure plate');
+    if (c.pit) add('pit', 'Pit to the next floor');
     if (c.items.length) {
       const key = c.items.find(it => itemDef(it.key)?.slot === 'key');
       if (key) add('key', itemDef(key.key).name);
@@ -44,7 +45,7 @@ export function landmarks(lv) {
     const [wx, wy, side] = pos.split(',').map(Number);
     const x = wx + DX[side], y = wy + DY[side], dir = opposite(side);
     if (!seen(lv, x, y) || !seen(lv, wx, wy)) continue;
-    const name = { lever: 'Lever', button: 'Wall button', shrine: 'Shrine', crystal: 'Ley crystal' }[face.kind];
+    const name = { lever: 'Lever', button: 'Wall button', shrine: 'Shrine', crystal: 'Ley crystal', lift: 'Resonance Lift' }[face.kind];
     if (!name) continue;
     const spent = face.used || face.on || (face.kind === 'crystal' && face.sealed);
     out.push({ x, y, dir, name, kind: face.kind, spent: !!spent });
@@ -61,7 +62,7 @@ export function knownRoute(lv, p, point) {
     if (x === p.x && y === p.y) return true;
     if (!seen(lv, x, y) || lv.isSolid(x, y)) return false;
     const c = lv.cell(x, y);
-    return !c?.stairs && !c?.door?.locked && !(c?.gate && !c.gate.target)
+    return !c?.stairs && !c?.pit && !c?.door?.locked && !(c?.gate && !c.gate.target)
       && !(c?.plate?.armed && !c.plate.hidden);
   });
   let { x, y } = p;

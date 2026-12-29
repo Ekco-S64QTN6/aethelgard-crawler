@@ -290,18 +290,24 @@ test('buffered movement up the last stair finishes in town without processing an
   assert.equal(g.input.length, 0);
 });
 
-test('a reloaded Mountain Heart still triggers victory, even after the guardian ID changes', async () => {
+test('a reloaded Mountain Heart still triggers victory, whatever its guardian ID', async () => {
   const g = await newGame();
   g.enterLevel(80);
-  const saved = JSON.parse(serialize(g));
-  const guardian = saved.levels[0][1].monsters.find((m) => m.guardian);
-  guardian.id = 12345678;
-  const loaded = await newGame(30);
-  deserialize(loaded, saved);
-  assert.equal(loaded.level.meta.guardianId, guardian.id);
-  assert.equal(loaded.level.meta.finalBossId, guardian.id);
-  loaded.damageMonster(loaded.level.monsters.find((m) => m.guardian), guardian.hp, null);
-  assert.equal(loaded.mode, 'victory');
+  const compact = JSON.parse(serialize(g)), old = JSON.parse(serialize(g));
+  // The first save format wrote whole monsters, with the ID of that session.
+  const lv = g.level;
+  Object.assign(old.levels[0][1], { f: undefined, tiles: [...lv.tiles].join(''), seen: [...lv.seen].join(''),
+    monsters: lv.monsters.map(({ base, vx, vy, ...m }) => ({ ...m, id: m.guardian ? 12345678 : m.id })) });
+  for (const saved of [compact, old]) {
+    const loaded = await newGame(30);
+    deserialize(loaded, JSON.stringify(saved));
+    const guardian = loaded.level.monsters.find((m) => m.guardian);
+    if (saved === old) assert.equal(guardian.id, 12345678);
+    assert.equal(loaded.level.meta.guardianId, guardian.id);
+    assert.equal(loaded.level.meta.finalBossId, guardian.id);
+    loaded.damageMonster(guardian, guardian.hp, null);
+    assert.equal(loaded.mode, 'victory');
+  }
 });
 
 test('loading preserves cooldowns, shard dampening and the once-per-visit fountain', async () => {

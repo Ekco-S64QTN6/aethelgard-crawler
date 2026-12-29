@@ -26,17 +26,23 @@ Read `README.md` (what and how), then `docs/DESIGN.md` (lore mapping, Ley-Bleed,
   solid block (x,y) facing d, i.e. seen from (x+DX[d], y+DY[d]). `passable()` is the collision check.
 * `src/engine/movement.js`: `Mover` grid pose + animated camera (`cx, cy, ca`; angle 0 = north,
   forward = (sin a, -cos a)). Steps commit the grid pose immediately; the camera catches up.
-* `src/engine/renderer.js`: software renderer into a Uint32 buffer + depth buffer (480x300 in the browser). Eye sits
+* `src/engine/renderer.js`: software renderer into a Uint32 buffer + depth buffer (480 wide in the browser,
+  as tall as the frame allows: `fitView()` in `src/main.js`). Eye sits
   `CAM_BACK` (0.4) behind the block centre with the horizon at 42% height so the party's own square
   is visible; `MAX_DIST` keeps the field at `VIEW_DEPTH` = 4 blocks. `pick()` is the click raycast
   (sprites, faces, doors/gates, stairs, floor) and must stay in sync with `render()`.
 * `src/game/levelgen.js`: ruins generator, Spine cell-graph → block-map conversion, feature pass,
   `computeLey`. Deterministic per (seed, level) via `Rng(hash('aethelgard:seed:L'))`.
-* `src/game/game.js`: all rules and interactions; emits `log`, `sfx`, `mode`, `ambient`, `save`, `hand`.
+* `src/game/game.js`: all rules and interactions; emits `log`, `sfx`, `mode`, `ambient`, `save`, `hand`,
+  `banner`, `shot`, `lift`.
   Use `g.rng` (seeded) for anything random in game logic; `Math.random` made the autopilot flaky once.
 * `src/game/{party,combat,magic,monsters,items}.js`: Kaiacord-derived rules. `save.js`: levels are
   rebuilt from the seed then patched with saved tiles/cells/faces/monsters.
-* `src/ui/`: DOM UI (`hud.js` party grid + log, `screens.js` overlays, `town.js` Oakhaven).
+  `packMonster` writes only differences from a fresh `makeMonster`, so a new monster field needs a default there.
+* `src/game/{bounties,shop}.js`: notice board and caravan, both derived from the seed (no rerolls by reloading).
+* `src/engine/{audio,music,motes}.js`: buses and placement, the generated score, drifting particles.
+* `src/ui/`: DOM UI (`hud.js` party grid + log, `screens.js` overlays, `town.js` Oakhaven, `settings.js`
+  preferences shared by all parties, `tips.js` first-time hints, `gamepad.js`).
 * `assets/art/`: illustrated sheets mapped by `src/engine/assets.js`, `src/engine/bestiary.js` and `src/ui/dom.js`. See `docs/ART.md`.
 * `tools/import_kaiacord.py` (+ `name_scrub.json`: renames franchise names; `FAMILY_RULES` /
   `FAMILY_OVERRIDES` pick each monster's sprite family), `tools/gen_assets.py`,
@@ -46,6 +52,9 @@ Read `README.md` (what and how), then `docs/DESIGN.md` (lore mapping, Ley-Bleed,
 * Monster `variant` is the sprite-choice hash; a rare variant is `rare`. Mixing them crashed rendering.
 * Stairs blocks are impassable to monsters and BFS routes; the party "enters" them to change level.
 * Gates/doors animate `open` toward `target`; logic checks `open < 1` for blocking.
+* A new random feature in `levelgen.js` takes its own `Rng` (as `digPit` does). Drawing from the shared
+  stream moves every feature after it and breaks saved floors.
+* `depthOf(L, cycle)` is the strength of a floor: use it, not `L`, for anything that scales.
 * Classic backdrops replace floor/ceiling casting; plates/pits are still cast over them.
 * Balance knobs: `scaleFor`, `dmgScale`, guardian DEF in `monsters.js`; spell risk in `magic.js`.
   Run `npm run descent -- 7 42` or `npm run descent -- --guard 7 42` to exercise the campaign

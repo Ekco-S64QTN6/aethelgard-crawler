@@ -36,11 +36,12 @@ function loot(g, x, y) {
 
 async function run(seed) {
   const g = await newGame(seed), D = g.data;
+  g.flags.difficulty = difficulty;
   let elapsed = 0, blocks = 0, rests = 0, fighting = 0, deaths = 0, blackouts = 0, hits = 0, swings = 0;
   g.on('sfx', s => { if (s === 'death') deaths++; });
   g.on('impact', (m, v) => { if (v === 'Blocked') blocks++; else { swings++; if (v !== 'Miss') hits++; } });
   g.enterLevel(1);
-  let progress = 0;
+  let progress = 0, last = 0;
   function act() {
     const p = g.mover, lv = g.level;
     const turn = rel => g.command({ turn: rel === 3 ? -1 : 1 });
@@ -71,7 +72,6 @@ async function run(seed) {
     if (!goal.steps && goal.kind === 'lever') return g.clickFace({ x, y, face: (p.dir + 2) & 3, u: 0.5, v: 0.5 });
     g.command({ move: 0 });
   }
-  let last = 0;
   while (g.mode === 'dungeon') {
     if (g.deepest > progress) {
       progress = g.deepest;
@@ -89,16 +89,28 @@ async function run(seed) {
       for (const c of g.party) { c.hp = maxHp(c, D); c.mp = maxMp(c); }
       g.enterLevel(Math.max(...g.liftStops()));
     }
+    // A victorious party goes down again with what it is wearing.
+    if (g.mode === 'victory' && g.cycle < cycles) {
+      g.goTown();
+      for (const c of g.party) { c.alive = true; c.hp = maxHp(c, D); c.mp = maxMp(c); }
+      g.descendAgain(seed + g.cycle + 1);
+      elapsed = blocks = rests = fighting = deaths = blackouts = hits = swings = progress = 0;
+      last = g.time;
+      g.enterLevel(1);
+    }
   }
   return { seed, floor: g.deepest, result: g.mode, levels: g.party.map(c => c.level).join('/'), deaths, blackouts, blocks,
     hit: Math.round(100 * hits / swings) + '%', min: Math.round(elapsed / 60), fight: Math.round(fighting / 60), rest: Math.round(rests / 60) };
 }
 
 const guard = process.argv.includes('--guard');
-const seeds = process.argv.slice(2).filter(arg => arg !== '--guard').map(Number);
+const option = (name, fallback) => process.argv.find(arg => arg.startsWith(`--${name}=`))?.split('=')[1] ?? fallback;
+const difficulty = option('difficulty', 'adventurer');
+const cycles = Number(option('cycle', 0));
+const seeds = process.argv.slice(2).filter(arg => !arg.startsWith('--')).map(Number);
 const results = [];
 for (const seed of seeds.length ? seeds : [7]) {
-  if (!Number.isSafeInteger(seed)) throw new Error('Pass integer seeds and optionally --guard');
+  if (!Number.isSafeInteger(seed)) throw new Error('Pass integer seeds, and optionally --guard, --difficulty=ironclad or --cycle=1');
   results.push(await run(seed));
 }
 console.table(results);

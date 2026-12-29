@@ -2,9 +2,11 @@
 // (world.py LOCATION_DATA, npc_registry, quest_registry, alchemy, Hemlock's stock).
 import { icon } from './icons.js';
 import { h, $ } from './dom.js';
-import { itemDef, itemKind, describeItem } from '../game/items.js';
+import { itemDef, itemKind, describeItem, canEquip } from '../game/items.js';
 import { maxHp, maxMp, addToPack, removeFromPack, packHas, mod, gainXp, exchangeItems } from '../game/party.js';
 import { RUINS_FLOORS } from '../game/levelgen.js';
+import { describeJob, dropJob, postJobs } from '../game/bounties.js';
+import { caravanPrice, caravanSold, caravanStock, spareGear } from '../game/shop.js';
 
 const TALKABLE = { elara: 'Elder Elara', hemlock: 'Old Man Hemlock', barkeep: 'Mira', hooded_figure: 'The Hooded Figure', guard: 'Watchtower Guard', maren: 'Sister Maren', bard: 'Caelindra' };
 
@@ -24,7 +26,7 @@ export class Town {
   hide() { this.root.hidden = true; }
 
   chaMod() { return Math.max(0, ...this.g.party.map((c) => mod(c.stats.cha))); }
-  buyPrice(key) { return Math.max(1, Math.round(itemDef(key).value * (1 - Math.min(0.1, 0.02 * this.chaMod())))); }
+  buyPrice(key, value = itemDef(key).value) { return Math.max(1, Math.round(value * (1 - Math.min(0.1, 0.02 * this.chaMod())))); }
   sellPrice(key) { return Math.max(1, Math.floor((itemDef(key).value || 0) * 0.5 * (1 + Math.min(0.1, 0.02 * this.chaMod())))); }
 
   // Monsters that can appear somewhere below, so kill quests stay achievable.
@@ -107,8 +109,18 @@ export class Town {
   }
 
   p_square() {
+    const g = this.g, board = postJobs(g);
     return h('div', { class: 'notice' }, h('h3', {}, 'Notice board'),
-      h('div', { class: 'lore' }, 'Three sheep missing from Aldric’s east pasture. The Garrison has withdrawn. Travel in groups.'));
+      h('div', { class: 'jobs' }, ...board.jobs.map((job) => {
+        const { from, text, why, done } = describeJob(job);
+        const pay = `${job.gold} gold · ${job.xp} XP each${job.item ? ` · ${itemDef(job.item).name}` : ''}`;
+        return h('article', { class: done ? 'job done' : 'job', title: `${why} (${from})` },
+          h('strong', {}, text), h('small', {}, `${from} · `, h('span', { class: 'pay' }, pay)),
+          h('div', { class: 'row' },
+            h('div', { class: 'meter progress' }, h('i', { style: { width: `${Math.min(1, job.have / job.n) * 100}%` } }), h('span', {}, `${job.have} / ${job.n}`)),
+            done ? h('button', { class: 'primary', onclick: () => { g.claimJob(job.serial); this.ui.hud.updated = false; this.render(); } }, 'Collect')
+              : h('button', { class: 'quiet', title: 'Take this posting down and read the next one', onclick: () => { dropJob(g, job.serial); this.render(); } }, 'Pass')));
+      })));
   }
 
   p_hearth() {
@@ -129,7 +141,7 @@ export class Town {
   p_store() {
     const g = this.g, D = g.data;
     const stock = Object.values(D.items.shop).flat().filter((k) => itemDef(k));
-    const sellRows = [];
+    const sellRows = [], spare = spareGear(g), worth = spare.reduce((sum, s) => sum + s.n * this.sellPrice(s.key), 0);
     for (const c of g.party) c.pack.forEach((it, i) => {
       if (!it || !itemDef(it.key)?.value || it.key.startsWith('lore:')) return;
       sellRows.push(h('button', { onclick: () => { g.gold += this.sellPrice(it.key); removeFromPack(c, it.key, 1); g.log(`Sold ${itemDef(it.key).name} for ${this.sellPrice(it.key)} gold.`); this.render(); } },
@@ -137,14 +149,41 @@ export class Town {
     });
     return h('div', {}, h('p', { class: 'lore' }, 'Cluttered shelves, dried herbs and iron. Something sealed in wax on the top shelf. He does not look up when you enter.'),
       ...this.npcButtons(['hemlock']),
-      h('h3', { style: { marginTop: '12px' } }, 'Buy'),
+      ...this.caravan(),
+      h('h3', { style: { marginTop: '12px' } }, 'On the shelves'),
       h('div', { class: 'grid-btns' }, ...stock.map((k) => h('button', { disabled: g.gold < this.buyPrice(k), onclick: () => {
-        const to = g.party.find((c) => addToPack(c, k, 1));
-        if (!to) return g.log('Every pack is full.');
+        const to = g.party.find((c) => canEquip(c, k) && addToPack(c, k, 1)) || g.party.find((c) => addToPack(c, k, 1));
+        if (!to) return g.log('Every pack is full.', 'bad');
         g.gold -= this.buyPrice(k); g.log(`Bought ${itemDef(k).name} (${to.name}).`); this.render();
-      }, title: describeItem(k) }, `${itemDef(k).name} · ${this.buyPrice(k)}g`, h('small', {}, describeItem(k))))),
-      h('h3', { style: { marginTop: '12px' } }, 'Sell'),
+      }, title: describeItem(k) }, `${itemDef(k).name} · ${this.buyPrice(k)}g`, h('small', {}, describeItem(k, g.party))))),
+      h('div', { class: 'row', style: { marginTop: '12px' } }, h('h3', { style: { margin: '0' } }, 'Sell'),
+        spare.length ? h('button', { title: spare.map((s) => itemDef(s.key).name).join(', '), onclick: () => {
+          for (const s of spare) removeFromPack(s.c, s.key, s.n);
+          g.gold += worth;
+          g.log(`Sold ${spare.length} outclassed ${spare.length > 1 ? 'pieces' : 'piece'} for ${worth} gold.`, 'good');
+          this.render();
+        } }, `Outclassed gear (${spare.length}) · ${worth}g`) : null),
       sellRows.length ? h('div', { class: 'grid-btns' }, ...sellRows) : h('p', { class: 'muted' }, 'Nothing to sell.'));
+  }
+
+  // Show who gains from each crate, so a price is never a guess.
+  caravan() {
+    const g = this.g, crates = caravanStock(g);
+    if (g.deepest < 2) return [];
+    return [h('h3', { style: { marginTop: '12px' } }, 'Off the caravan'),
+      h('p', { class: 'muted' }, crates.length ? 'Salvage from the Deep. New crates come in when you reach a new floor.' : 'Every crate is sold. More will come once you have been deeper.'),
+      h('div', { class: 'grid-btns' }, ...crates.map((k) => {
+        const price = this.buyPrice(k, caravanPrice(k)), d = itemDef(k);
+        const better = g.party.filter((c) => canEquip(c, k) && (c.equip[d.slot] ? itemDef(c.equip[d.slot]).tier : 0) < d.tier).map((c) => c.name);
+        return h('button', { disabled: g.gold < price, onclick: () => {
+          const to = g.party.find((c) => canEquip(c, k) && addToPack(c, k, 1)) || g.party.find((c) => addToPack(c, k, 1));
+          if (!to) return g.log('Every pack is full.', 'bad');
+          g.gold -= price;
+          caravanSold(g, k);
+          g.log(`Bought ${d.name} (${to.name}).`, 'good');
+          this.render();
+        } }, `${d.name} · ${price}g`, h('small', {}, describeItem(k, g.party)), better.length ? h('small', { class: 'gain' }, `A step up for ${better.join(', ')}`) : null);
+      }))];
   }
 
   p_shrine() {
@@ -218,9 +257,13 @@ export class Town {
     const g = this.g;
     const stops = g.liftStops();
     return h('div', {}, h('p', { class: 'lore' }, 'Two days east through the Whisperwood, the Aeridor Ruins. Stone older than memory. The ground hums. Beneath them, the white spires lie toppled in the dark, and below the spires the Ironvein Deep goes down into the Spine of the World.'),
-      h('div', { class: 'grid-btns' }, ...stops.map((L) => h('button', { class: 'primary', onclick: () => g.enterLevel(L, 'up') },
+      h('div', { class: 'grid-btns' }, ...stops.map((L) => h('button', { class: 'primary', onclick: () => g.enterLevel(L, L === 1 ? 'up' : 'lift') },
         L === 1 ? 'Enter the Shattered Spires' : `Resonance Lift: ${g.levelInfo(L).name}`,
-        h('small', {}, L === 1 ? 'The ruins, from the top.' : 'The lift stops at every fifth floor you have reached.')))));
+        h('small', {}, L === 1 ? (g.cycle ? `Descent ${g.cycle + 1}: new halls, and stronger things in them.` : 'The ruins, from the top.') : 'The lift stops at every fifth floor you have reached. Board it down there to ride home.')))),
+      g.flags.victory ? h('div', { class: 'again' }, h('p', { class: 'lore' }, 'Elder Elara will not meet your eyes. “It is quiet. It was quiet the last time, too.”'),
+        h('button', { onclick: () => {
+          if (confirm('Begin a new descent? The party keeps its levels, gear, gold and codex. The dungeon is made anew, with stronger creatures, and this one is gone.')) { g.descendAgain(); this.visit('descend'); }
+        } }, `Begin descent ${g.cycle + 2}`, h('small', {}, 'Keep the party. A new dungeon, a harder mountain.'))) : null);
   }
 }
 

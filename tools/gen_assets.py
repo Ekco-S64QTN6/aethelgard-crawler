@@ -370,16 +370,13 @@ def draw_triflame(d, cx, cy, r, col, w=2):
 
 
 def portcullis():
-    im = Image.new("RGBA", (T, T), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    for x in range(4, T, 10):
-        d.rectangle([x, 0, x + 3, T - 1], fill=(64, 62, 66, 255))
-        d.line([(x + 1, 0), (x + 1, T - 1)], fill=(120, 118, 124, 255))
-        d.polygon([(x - 1, T - 6), (x + 4, T - 6), (x + 1.5, T - 1)], fill=(90, 88, 94, 255))
-    for y in (8, 30, 52):
-        d.rectangle([0, y, T - 1, y + 3], fill=(54, 52, 56, 255))
-        d.line([(0, y + 1), (T - 1, y + 1)], fill=(110, 108, 114, 255))
-    return im
+    im = Relief()
+    xs = [10, 26, 42, 58, 74, 90]
+    im.add(many(*[bar(x, -4, x, 90, 5) for x in xs]), IRON, bevel=1.8, grain=0.14, seed=91, shadow=0)
+    im.add(many(*[poly((x - 4.4, 86), (x + 4.4, 86), (x, 99.5)) for x in xs]), (126, 130, 142), bevel=1.4, seed=92, shadow=0)
+    im.add(many(*[bar(-4, y, 104, y, 5.4) for y in (12, 38, 64, 84)]), (82, 84, 96), bevel=1.8, grain=0.14, seed=93, shadow=0.55)
+    im.add(rivets(*[(x, y) for x in xs for y in (12, 38, 64, 84)], r=2.1), (150, 142, 126), bevel=0.9, seed=94, shadow=0.3)
+    return im.image()
 
 
 def stairs_tex(down=True):
@@ -403,41 +400,180 @@ def stairs_tex(down=True):
 
 
 # ── Wall decorations (RGBA overlays) ─────────────────────────────────────────
+# Mechanisms are modelled as height maps and lit from the upper left, so iron,
+# brass and carved stone sit in the same light as the illustrated walls.
+DECO = 144                # finished size, that of a masonry tile
+SS = 4                    # drawn larger and reduced
+IRON, BRASS, STONE, WOOD = (92, 96, 108), (204, 156, 74), (146, 146, 150), (128, 84, 48)
+
+
 def deco_canvas():
     return Image.new("RGBA", (T, T), (0, 0, 0, 0))
 
 
+class Relief:
+    """Layers of shaded solid shapes. Coordinates run 0..100 across the tile."""
+
+    def __init__(self):
+        self.n = DECO * SS
+        self.rgb = np.zeros((self.n, self.n, 3))
+        self.a = np.zeros((self.n, self.n))
+
+    def mask(self, draw):
+        im = Image.new("L", (self.n, self.n), 0)
+        draw(ImageDraw.Draw(im), self.n / 100)
+        return np.asarray(im, float) / 255
+
+    def add(self, draw, color, bevel=1.2, height=1.0, grain=0.06, seed=0, shine=0.35, shadow=0.5, inset=False):
+        m = self.mask(draw)
+        soft = np.asarray(Image.fromarray((m * 255).astype("uint8")).filter(
+            ImageFilter.GaussianBlur(bevel * self.n / 100)), float) / 255
+        rough = value_noise(self.n, 48, seed + 1) * 0.6 + value_noise(self.n, 12, seed + 2) * 0.4
+        h = np.minimum(soft * 2 - 1, 1).clip(0) * height * bevel * self.n / 100 + rough * grain * 18
+        if inset:
+            h = -h
+        gy, gx = np.gradient(h)
+        norm = np.sqrt(gx ** 2 + gy ** 2 + 1)
+        lit = ((gx * 0.55 + gy * 0.68 + 0.62) / norm).clip(0, 2)
+        tone = 0.35 + 0.95 * lit + (rough - 0.5) * grain * 5
+        col = np.asarray(color, float)[None, None] * tone[..., None]
+        col += 255 * shine * (lit - 0.86).clip(0)[..., None] * 1.5
+        if shadow:   # a cast shadow down and to the right, on whatever is below
+            s = np.roll(np.roll(m, int(1.6 * self.n / 100), 0), int(1.1 * self.n / 100), 1)
+            s = np.asarray(Image.fromarray((s * 255).astype("uint8")).filter(
+                ImageFilter.GaussianBlur(1.1 * self.n / 100)), float) / 255 * shadow
+            self.rgb *= (1 - s)[..., None]
+            self.a = np.maximum(self.a, s * 0.9)
+        self.rgb = self.rgb * (1 - m[..., None]) + col * m[..., None]
+        self.a = np.maximum(self.a, m)
+        return self
+
+    def glow(self, draw, color, blur=3, amount=1.0):
+        im = Image.fromarray((self.mask(draw) * 255).astype("uint8")).filter(ImageFilter.GaussianBlur(blur * self.n / 100))
+        g = np.asarray(im, float) / 255 * amount
+        self.rgb = self.rgb + np.asarray(color, float)[None, None] * g[..., None]
+        self.a = np.maximum(self.a, (g * 1.6).clip(0, 1))
+        return self
+
+    def image(self, levels=22):
+        out = np.dstack([self.rgb.clip(0, 255), self.a.clip(0, 1) * 255]).astype("uint8")
+        im = Image.fromarray(out, "RGBA").resize((DECO, DECO), Image.LANCZOS)
+        px = np.asarray(im, float).copy()   # a limited ramp reads as pixel art
+        px[..., :3] = np.round(px[..., :3] / 255 * levels) / levels * 255
+        px[..., 3] = np.where(px[..., 3] > 118, 255, 0)
+        return Image.fromarray(px.astype("uint8"), "RGBA")
+
+
+def box(x0, y0, x1, y1, r=0):
+    return lambda d, k: d.rounded_rectangle([x0 * k, y0 * k, x1 * k, y1 * k], r * k, fill=255)
+
+
+def disc(x, y, r, ry=None):
+    return lambda d, k: d.ellipse([(x - r) * k, (y - (ry or r)) * k, (x + r) * k, (y + (ry or r)) * k], fill=255)
+
+
+def ring(x, y, r, w):
+    def draw(d, k):
+        d.ellipse([(x - r) * k, (y - r) * k, (x + r) * k, (y + r) * k], fill=255)
+        d.ellipse([(x - r + w) * k, (y - r + w) * k, (x + r - w) * k, (y + r - w) * k], fill=0)
+    return draw
+
+
+def bar(x0, y0, x1, y1, w):
+    def draw(d, k):
+        d.line([x0 * k, y0 * k, x1 * k, y1 * k], fill=255, width=int(w * k))
+        for x, y in ((x0, y0), (x1, y1)):
+            d.ellipse([(x - w / 2) * k, (y - w / 2) * k, (x + w / 2) * k, (y + w / 2) * k], fill=255)
+    return draw
+
+
+def poly(*pts):
+    return lambda d, k: d.polygon([(x * k, y * k) for x, y in pts], fill=255)
+
+
+def many(*shapes):
+    def draw(d, k):
+        for s in shapes:
+            s(d, k)
+    return draw
+
+
+def triflame(cx, cy, r, w):
+    """Three interlocked spirals: the seal of the Silent Ones."""
+    def draw(d, k):
+        for arm in range(3):
+            pts = []
+            for i in range(60):
+                u = i / 59
+                ang = arm * math.tau / 3 + u * math.tau * 0.92 - 0.6
+                rad = r * (0.16 + 0.84 * u)
+                pts.append(((cx + math.cos(ang) * rad) * k, (cy + math.sin(ang) * rad) * k))
+            d.line(pts, fill=255, width=int(w * k), joint="curve")
+        d.ellipse([(cx - w) * k, (cy - w) * k, (cx + w) * k, (cy + w) * k], fill=255)
+    return draw
+
+
+def rivets(*pts, r=1.5):
+    return many(*[disc(x, y, r) for x, y in pts])
+
+
 def deco_button(on):
-    im = deco_canvas()
-    d = ImageDraw.Draw(im)
-    d.rectangle([24, 26, 40, 42], fill=(60, 56, 52, 255), outline=(20, 18, 16, 255))
-    col = (90, 220, 255, 255) if on else (150, 140, 120, 255)
-    off = 2 if on else 0
-    d.ellipse([27 + off, 29 + off, 37, 39], fill=col, outline=(30, 28, 26, 255))
-    return im
+    im = Relief()
+    im.add(box(31, 32, 69, 70, 5), STONE, bevel=2.2, grain=0.16, seed=11)
+    im.add(box(36, 37, 64, 65, 3), (52, 52, 58), bevel=1.6, grain=0.08, seed=12, shadow=0, inset=True)
+    im.add(rivets((34, 35), (66, 35), (34, 67), (66, 67)), IRON, bevel=0.7, seed=13)
+    if on:
+        im.add(disc(50, 51, 9), (30, 92, 108), bevel=1.6, seed=14, shadow=0, inset=True)
+        im.glow(triflame(50, 51, 6.6, 1.5), (120, 236, 255), 0.35, 0.95).glow(disc(50, 51, 12), (30, 150, 180), 3.4, 0.7)
+    else:
+        im.add(disc(50, 51, 10.5), BRASS, bevel=3, height=1.3, seed=14)
+        im.add(triflame(50, 51, 6.6, 1.2), (110, 76, 32), bevel=0.4, seed=15, shadow=0, inset=True)
+    return im.image()
 
 
 def deco_lever(up):
-    im = deco_canvas()
-    d = ImageDraw.Draw(im)
-    d.rectangle([26, 30, 38, 46], fill=(56, 54, 58, 255), outline=(16, 16, 18, 255))
-    if up:
-        d.line([(32, 38), (36, 14)], fill=(110, 80, 50, 255), width=4)
-        d.ellipse([32, 9, 41, 18], fill=(150, 30, 30, 255))
-    else:
-        d.line([(32, 38), (36, 58)], fill=(110, 80, 50, 255), width=4)
-        d.ellipse([32, 54, 41, 63], fill=(150, 30, 30, 255))
-    d.ellipse([29, 35, 35, 41], fill=(150, 150, 160, 255))
-    return im
+    im = Relief()
+    im.add(box(36, 32, 64, 78, 4), IRON, bevel=2, grain=0.12, seed=21)
+    im.add(box(46, 38, 54, 72, 3), (30, 30, 36), bevel=1.4, seed=22, shadow=0, inset=True)
+    im.add(rivets((40, 36), (60, 36), (40, 74), (60, 74), r=1.9), BRASS, bevel=0.8, seed=23)
+    tip = (50, 17) if up else (50, 90)
+    im.add(bar(50, 55, *tip, 5), (120, 122, 132), bevel=1.6, seed=24, shadow=0.7)
+    grip = (50, 17, 50, 28) if up else (50, 80, 50, 91)
+    im.add(bar(*grip, 8.4), WOOD, bevel=2.4, grain=0.16, seed=25, shadow=0.6)
+    im.add(disc(50, 16 if up else 92, 5.6), (186, 58, 44), bevel=2.4, height=1.3, seed=26, shine=0.7)
+    im.add(disc(50, 55, 7), BRASS, bevel=2.2, height=1.2, seed=27)
+    im.add(disc(50, 55, 2.3), (70, 50, 26), bevel=0.8, seed=28, shadow=0, inset=True)
+    return im.image()
 
 
 def deco_keyhole():
-    im = deco_canvas()
-    d = ImageDraw.Draw(im)
-    d.rectangle([24, 22, 40, 44], fill=(150, 120, 50, 255), outline=(60, 44, 16, 255))
-    d.ellipse([29, 27, 35, 33], fill=(10, 8, 6, 255))
-    d.polygon([(30, 31), (34, 31), (35, 40), (29, 40)], fill=(10, 8, 6, 255))
-    return im
+    im = Relief()
+    plate = many(box(38, 34, 62, 66, 4), disc(50, 34, 12), disc(50, 66, 12))
+    im.add(plate, BRASS, bevel=2.4, grain=0.1, seed=31)
+    im.add(rivets((42, 38), (58, 38), (42, 63), (58, 63)), (236, 196, 112), bevel=0.8, seed=32)
+    im.add(ring(50, 47, 9.4, 1.8), (164, 118, 50), bevel=0.8, seed=33, shadow=0.3)
+    im.add(many(disc(50, 46, 4.4), poly((47.6, 46), (52.4, 46), (55, 61), (45, 61))), (10, 9, 12), bevel=0.8, seed=34,
+           shadow=0, shine=0, inset=True)
+    return im.image()
+
+
+def deco_lift():
+    """The Resonance Lift: a brass cage in a crystal-keyed Aeridorian frame."""
+    im = Relief()
+    frame = many(box(15, 32, 85, 99), disc(50, 34, 35))
+    im.add(frame, (158, 164, 180), bevel=2.6, grain=0.14, seed=41)
+    im.add(many(box(24, 36, 76, 99), disc(50, 37, 26)), (14, 26, 38), bevel=1.8, seed=42, shadow=0, shine=0, inset=True)
+    im.glow(many(box(30, 44, 70, 99), disc(50, 44, 19)), (26, 128, 156), 6, 0.95)
+    bars = [bar(x, 40 - math.sqrt(max(0, 24 ** 2 - (x - 50) ** 2)) + 1, x, 98, 1.9) for x in (30, 36.7, 43.3, 56.7, 63.3, 70)]
+    im.add(many(*bars), BRASS, bevel=0.8, seed=43, shadow=0.35)
+    im.add(many(bar(50, 14, 50, 98, 3.4), bar(25, 62, 75, 62, 3.2), bar(25, 94, 75, 94, 3.6)), (182, 132, 58), bevel=1.2, seed=44)
+    im.add(disc(50, 62, 9.5), BRASS, bevel=2.2, seed=45)
+    im.add(triflame(50, 62, 6.4, 1.3), (96, 62, 24), bevel=0.4, seed=46, shadow=0, inset=True)
+    im.add(many(*[box(12, y, 21, y + 6, 1) for y in (40, 60, 80)], *[box(79, y, 88, y + 6, 1) for y in (40, 60, 80)]),
+           BRASS, bevel=1.2, seed=47)
+    im.add(poly((50, 1), (57, 8), (50, 18), (43, 8)), (96, 232, 246), bevel=2.6, height=1.5, seed=48, shine=0.9)
+    im.glow(disc(50, 9, 7), (40, 190, 220), 4, 0.6)
+    return im.image()
 
 
 def deco_crystal(active=True, cracked=False):
@@ -465,36 +601,45 @@ def deco_crystal(active=True, cracked=False):
 
 
 def deco_seal(state):
-    im = deco_canvas()
-    d = ImageDraw.Draw(im)
-    d.ellipse([12, 10, 52, 50], fill=(120, 112, 100, 255), outline=(60, 56, 50, 255), width=2)
-    col = {"sealed": (196, 160, 72, 255), "awake": (120, 200, 255, 255), "spent": (70, 64, 56, 255)}[state]
-    if state == "awake":
-        glow = Image.new("RGBA", (T, T), (0, 0, 0, 0))
-        ImageDraw.Draw(glow).ellipse([8, 6, 56, 54], fill=(100, 180, 255, 140))
-        im.alpha_composite(glow.filter(ImageFilter.GaussianBlur(6)))
-        d = ImageDraw.Draw(im)
-    draw_triflame(d, 32, 30, 16, col, 2)
-    # candle below
-    d.rectangle([29, 52, 35, 60], fill=(220, 210, 180, 255))
+    im = Relief()
+    im.add(disc(50, 45, 32), STONE, bevel=3, grain=0.2, seed=51)
+    im.add(ring(50, 45, 28, 2.4), (92, 92, 98), bevel=0.9, seed=52, shadow=0, inset=True)
+    marks = [bar(50 + math.cos(a) * 24.4, 45 + math.sin(a) * 24.4, 50 + math.cos(a) * 22, 45 + math.sin(a) * 22, 1.5)
+             for a in [i * math.tau / 18 for i in range(18)]]
+    im.add(many(*marks), (84, 84, 90), bevel=0.4, seed=53, shadow=0, inset=True)
+    if state == "sealed":
+        im.add(triflame(50, 45, 18, 3.3), BRASS, bevel=1.1, height=1.2, seed=54)
+    elif state == "awake":
+        im.glow(disc(50, 45, 20), (40, 120, 190), 6, 0.7)
+        im.add(triflame(50, 45, 18, 3.3), (150, 226, 255), bevel=1, seed=54, shadow=0, shine=0.9)
+        im.glow(triflame(50, 45, 18, 3), (90, 190, 255), 1.6, 0.9)
+    else:
+        im.add(triflame(50, 45, 18, 3.3), (78, 74, 70), bevel=1, seed=54, shadow=0, inset=True)
+    # Offerings on a ledge: three candles, burning until the shrine is spent.
+    im.add(box(26, 86, 74, 92, 1.4), STONE, bevel=1.4, grain=0.16, seed=55)
+    im.add(many(box(33, 76, 39, 87, 1), box(47, 72, 53, 87, 1), box(61, 78, 67, 87, 1)), (228, 216, 184), bevel=1.3, seed=56)
     if state != "spent":
-        d.ellipse([30, 46, 34, 52], fill=(255, 200, 80, 255))
-    return im
+        flames = many(*[poly((x, y - 9), (x + 2.6, y - 3), (x, y), (x - 2.6, y - 3)) for x, y in ((36, 76), (50, 72), (64, 78))])
+        im.glow(flames, (255, 190, 90), 2.4, 0.9).glow(flames, (255, 226, 150), 0.3, 1.0)
+    return im.image()
 
 
 def deco_inscription():
-    im = deco_canvas()
-    d = ImageDraw.Draw(im)
+    im = Relief()
+    im.add(poly((13, 26), (27, 20), (70, 19), (88, 25), (87, 70), (75, 77), (24, 78), (12, 71)), (128, 126, 124), bevel=2.4, grain=0.24, seed=61)
     r = np.random.default_rng(311)
-    d.rectangle([10, 14, 54, 48], fill=(0, 0, 0, 60))
+    runes = []
     for row in range(5):
-        x = 13
-        y = 18 + row * 6
-        while x < 50:
-            w = int(2 + r.random() * 5)
-            d.line([(x, y), (x + w, y + (1 if r.random() < 0.3 else 0))], fill=(20, 16, 12, 230), width=2)
-            x += w + 2
-    return im
+        x, y = 21, 28 + row * 9
+        while x < 77:   # upright strokes with a branch or two
+            s = 5.6
+            runes.append(bar(x, y, x, y + s, 0.9))
+            for _ in range(1 + r.integers(2)):
+                a = r.integers(3) * s / 2
+                runes.append(bar(x, y + a, x + 2.6, y + min(s, max(0, a + r.choice([-2.4, 2.4]))), 0.8))
+            x += 5 if r.random() < 0.78 else 8.5
+    im.add(many(*runes), (44, 42, 46), bevel=0.35, seed=62, shadow=0, shine=0.1, inset=True)
+    return im.image()
 
 
 def deco_sconce():
@@ -512,18 +657,29 @@ def deco_sconce():
 
 
 def floor_plate():
-    im = Image.new("RGBA", (T, T), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    d.rectangle([14, 14, 50, 50], fill=(90, 86, 80, 255), outline=(30, 28, 26, 255), width=2)
-    d.rectangle([18, 18, 46, 46], outline=(130, 124, 116, 255))
-    return im
+    im = Relief()
+    im.add(box(17, 17, 83, 83, 3), (62, 60, 62), bevel=1.6, grain=0.1, seed=71, shadow=0, inset=True)
+    im.add(box(21, 21, 79, 79, 3), (134, 130, 128), bevel=2.6, grain=0.2, seed=72)
+    im.add(ring(50, 50, 19, 2.2), (84, 80, 78), bevel=0.8, seed=73, shadow=0, inset=True)
+    im.add(poly((50, 39), (60, 57), (40, 57)), (120, 62, 48), bevel=1, seed=74, shadow=0, inset=True)
+    im.add(rivets((27, 27), (73, 27), (27, 73), (73, 73), r=2.2), IRON, bevel=0.9, seed=75)
+    return im.image()
 
 
 def floor_pit():
-    im = Image.new("RGBA", (T, T), (0, 0, 0, 0))
-    d = ImageDraw.Draw(im)
-    d.ellipse([6, 6, 58, 58], fill=(0, 0, 0, 255), outline=(40, 36, 32, 255), width=3)
-    return im
+    """A collapsed slab: broken lip, one lit course of stone, then nothing."""
+    r = np.random.default_rng(81)
+    def rim(radius, jitter):
+        n = 26
+        wob = r.normal(0, jitter, n)
+        return poly(*[(50 + math.cos(i / n * math.tau) * (radius + wob[i]) * 1.02,
+                       50 + math.sin(i / n * math.tau) * (radius + wob[i])) for i in range(n)])
+    im = Relief()
+    im.add(rim(45, 1.6), (112, 108, 106), bevel=1.6, grain=0.3, seed=82, shadow=0)
+    im.add(rim(39, 1.8), (54, 50, 54), bevel=1.6, grain=0.3, seed=83, shadow=0, shine=0, inset=True)
+    im.add(rim(33, 1.8), (22, 20, 25), bevel=2.2, grain=0.2, seed=84, shadow=0, shine=0, inset=True)
+    im.add(rim(28, 1.4), (2, 2, 4), bevel=2, grain=0, seed=85, shadow=0, shine=0)
+    return im.image()
 
 
 # ── Sprites ──────────────────────────────────────────────────────────────────
@@ -1008,6 +1164,13 @@ def sounds():
                          for i, f in enumerate((392, 523, 659, 784))])
     s["seal"] = sum(tone(f, 1.6) * env(n(1.6), 0.2, 0.9) for f in (220, 330, 440)) + \
         tone(lambda t: 880 + 20 * np.sin(t * 6), 1.6) * env(n(1.6), 0.4, 0.8) * 0.4
+    s["lift"] = mix(*[delayed((tone(lambda t, f=f: f * (1 + 0.5 * np.minimum(1, t / 1.6)), 2.4) * 0.6
+                               + tone(lambda t, f=f: f * 2.01 * (1 + 0.5 * np.minimum(1, t / 1.6)), 2.4) * 0.25)
+                              * env(n(2.4), 0.25, 1.1), 0.12 * i) for i, f in enumerate((147, 220, 294))],
+                    lowpass(noise(n(1.6), 41), 90) * env(n(1.6), 0.1, 0.8) * 1.4,
+                    delayed(lowpass(noise(n(0.12), 42), 10) * env(n(0.12), 0.001, 0.05), 0.02))
+    s["fall"] = lowpass(noise(n(0.9), 43), 14) * np.linspace(0.1, 1, n(0.9)) ** 2 * 0.7 + \
+        tone(lambda t: 420 - 300 * t, 0.9) * np.linspace(0.2, 1, n(0.9)) * 0.25
     s["death"] = tone(lambda t: 300 - t * 200, 1.2, "saw") * env(n(1.2), 0.01, 0.7)
     for name, x in s.items():
         write_wav(name, x)
@@ -1074,7 +1237,8 @@ def main():
                     "seal_awake": save(deco_seal("awake"), "tex/seal_awake.png"),
                     "seal_spent": save(deco_seal("spent"), "tex/seal_spent.png"),
                     "inscription": save(deco_inscription(), "tex/inscription.png"),
-                    "sconce": save(deco_sconce(), "tex/sconce.png")}
+                    "sconce": save(deco_sconce(), "tex/sconce.png"),
+                    "lift": save(deco_lift(), "tex/lift.png")}
     man["floor_decor"] = {"plate": save(floor_plate(), "tex/plate.png"), "pit": save(floor_pit(), "tex/pit.png")}
     for fam, fn in FAMILIES.items():
         man["monsters"][fam] = save(fn(), f"sprites/{fam}.png")

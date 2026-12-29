@@ -76,6 +76,12 @@ recover, even on a hit. Two regular strikes separate named attacks.
 | Wither | Halves a hero's attack bonus for five seconds. |
 | Heartpulse | The Mountain Heart rolls against the entire party at 33% power. At half health or less it follows each pulse with just one regular strike before the next pulse. |
 
+Creatures that shoot, cast or spit strike from up to three steps along a clear line once they are
+awake, for 60% of a blow, and hold their ground while they can. A closed door or a corner stops them.
+
+Difficulty changes only what the party suffers: blows and traps at 65% for a Wanderer and 140% for an
+Ironclad, who also learns 20% faster. It can be changed at any time, and the dungeon stays the same.
+
 Resting (R) advances time at four times normal speed while nothing hostile is near. Monsters still
 take their usual steps, buffs run down, and an approaching threat interrupts camp immediately.
 Blackout is Kaiacord's: lose 10% XP and 5% gold, wake at the Shrine.
@@ -95,5 +101,37 @@ Blackout is Kaiacord's: lose 10% XP and 5% gold, wake at the Shrine.
   (Rogues and Rangers may spot and wedge them), chests, shrines (half of them sealed with the
   three-flame seal), Ley crystals, inscriptions and sconces, Kaiacord's 21 Lore Codex pages spread
   over the descent, and the Spine's own lore drops (shift logs, burial offerings, forge manifests).
+- **The Resonance Lift** gets a door on Ironvein Deep 1, 5, 10 and so on, within a few steps of the
+  arrival stairs, on a wall nothing else uses. Saves from before it gain one on loading.
+- **Pits** come from their own random stream, so adding them moved nothing else. Only an empty corner
+  of a hall qualifies, with open floor on the diagonal: a pit never lies on the way to anything. The
+  party lands on the near side of the next floor's gate and locks.
+- **A second descent** starts from a new seed once the Mountain Heart is dead. Floors begin at the
+  strength of floor 45 and reach full depth at the bottom, with 20% more health and one more point of
+  attack for each descent. Loot, the caravan and the notice board pay for that depth.
 - `tests/levels.test.mjs` builds all 80 levels for several seeds and checks every lever is reachable
   before its gate, every key before its door, and the stairs (or the Mountain Heart) after both.
+
+## Work and trade
+
+The notice board draws each job from the campaign seed and a serial number, so reloading cannot
+reroll it. Three different kinds are always posted: hunts by creature family, stair guardians, a depth
+to reach, chests, crystals and hidden niches. Passing on one brings the next. Pay follows the deepest
+floor the party had seen when the job went up.
+
+The caravan's six crates are drawn from the seed and the deepest floor. They always fit somebody in the
+party, two of them are the best tier the party could own at that depth, and one of those is a weapon.
+
+## The score
+
+`src/engine/music.js` holds nine scenes. Each is a line of settings: tempo, metre, mode, chords, who
+plays the melody and how much of it stays silent. The game composes from that while it runs: a motif,
+its answer, a contrast and a return, then a new motif. A second layer of drums and low strings fades in
+when a creature can reach the party and grows heavier for a stair guardian. There are no recordings.
+
+## Saves
+
+A floor is rebuilt from its seed, then patched. Map bits are packed six to a character, a creature is
+written as its differences from a fresh one, and the dead are left out, except a guardian, whose
+absence opens the stairs. A campaign with all 80 floors explored takes about 0.4 million characters,
+a third of what it was, so three parties fit in browser storage. Older saves still load.

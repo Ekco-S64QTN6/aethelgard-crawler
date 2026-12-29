@@ -9,6 +9,9 @@ export const TURN_TIME = 0.13;  // seconds per 90-degree turn animation
 export const FORWARD = 0, STRAFE_RIGHT = 1, BACK = 2, STRAFE_LEFT = 3;
 
 export class Mover {
+  // Share of the normal step and turn time (Settings). 0 moves at once.
+  static pace = 1;
+
   constructor(x, y, dir) {
     this.x = x; this.y = y; this.dir = dir;
     // Camera pose (continuous), animated toward the grid pose.
@@ -56,7 +59,7 @@ export class Mover {
     let ta = from.a;
     if (kind === 'turn') ta = from.a + delta * Math.PI / 2;
     else ta = dir * Math.PI / 2 + Math.round((from.a - dir * Math.PI / 2) / (2 * Math.PI)) * 2 * Math.PI;
-    this.anim = { kind, t: 0, dur: kind === 'turn' ? TURN_TIME : STEP_TIME, from, to: { x: x + 0.5, y: y + 0.5, a: ta } };
+    this.anim = { kind, t: 0, dur: (kind === 'turn' ? TURN_TIME : STEP_TIME) * Mover.pace, from, to: { x: x + 0.5, y: y + 0.5, a: ta } };
   }
 
   // Advance the camera interpolation. Returns true when an animation finished.
@@ -64,7 +67,7 @@ export class Mover {
     if (!this.anim) return false;
     const a = this.anim;
     a.t = Math.min(a.dur, a.t + dt);
-    const k = a.t / a.dur;
+    const k = a.dur ? a.t / a.dur : 1;
     const e = k < 0.5 ? 2 * k * k : 1 - Math.pow(-2 * k + 2, 2) / 2; // ease in-out
     this.cx = a.from.x + (a.to.x - a.from.x) * e;
     this.cy = a.from.y + (a.to.y - a.from.y) * e;

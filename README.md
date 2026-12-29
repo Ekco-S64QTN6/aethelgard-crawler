@@ -7,7 +7,7 @@ rotting, blighted heart of the mountain.
 
 ![The Upper Galleries with a glowing Ley crystal and the party HUD](docs/screenshots/dungeon.webp)
 
-[Title screen](docs/screenshots/title.webp) · [Oakhaven](docs/screenshots/town.webp) · [Crystal Dragon](docs/screenshots/guard.webp) · [Map](docs/screenshots/map.webp) · [Project review](docs/REVIEW.md)
+[Title screen](docs/screenshots/title.webp) · [Oakhaven](docs/screenshots/town.webp) · [Crystal Dragon](docs/screenshots/guard.webp) · [Map](docs/screenshots/map.webp) · [Resonance Lift](docs/screenshots/lift.webp) · [Project review](docs/REVIEW.md)
 
 - **Step movement and 90° turns**, with a short camera interpolation; every step is checked against
   the map array first, so walls, closed doors, portcullises and monsters block it.
@@ -24,13 +24,18 @@ rotting, blighted heart of the mountain.
   answering the call). See [docs/DESIGN.md](docs/DESIGN.md).
 - **Oakhaven** between descents: rest at the Stone Hearth, trade with Hemlock, pray at the Shrine
   (and learn the three-flame seal), brew at Maren's, take quests from Elara and the Watchtower,
-  ride the Resonance Lift to every fifth floor reached.
+  pick jobs off the notice board, buy salvage from the caravan, and ride the Resonance Lift down to
+  every fifth floor reached, and back up again.
+- **A score written while you play.** Each region has its own instruments, harmony and tempo. Drums
+  come in when something can reach the party. Sounds come from their side and fade with distance.
+- **Three difficulties**, a chronicle of the campaign, controller support, and a harder second
+  descent with the same party once the Mountain Heart is dead.
 
 ## Play
 
 ### Windows x64
 
-Run `release/Aethelgard-Crawler-Setup-0.1.0-x64.exe`. Setup installs for the current user,
+Run `release/Aethelgard-Crawler-Setup-0.2.0-x64.exe`. Setup installs for the current user,
 adds the [helmet icon](docs/ART.md#launcher-icon) to the desktop and Start menu, and offers
 to launch the game. The installer includes the game and its runtime for offline play. This
 local build is unsigned, so Windows may ask you to confirm the publisher. Uninstalling through
@@ -94,7 +99,12 @@ npm start            # http://127.0.0.1:8137/
 | H | open or close the shared field kit. Choose a supply with ← / → and a hero with 1–4 |
 | L | listen for a direction toward the next lever, key, lock, guardian or stair |
 | R | make or break camp. Time passes four times faster until healed or interrupted |
+| T | walk to the waypoint pinned on the map. Any key, or a creature in sight, stops you |
 | I / M / C / Esc | inventory, automap, codex, menu |
+
+A controller works too: left stick moves, shoulders turn, **A** interacts or strikes, **B** guards,
+**X** rests, **Y** opens the field kit, triggers cast and listen, **View** opens the map. In panels
+the stick moves between buttons.
 
 Choose **New party** and **Enter Oakhaven** to play with the suggested group. The shrine offers
 a free blessing. Visit **The Aeridor Ruins** to descend. Open the map or another panel to pause
@@ -105,7 +115,8 @@ a clear corridor up to three steps away. Block it while facing the guardian, or 
 Named attacks mark your square in red on the map. Move off that square until the blow lands or
 block the attack. The attacker then takes 25% more damage for 1.5 seconds. An antidote stops
 Venom, which otherwise drains health for six seconds and can leave a hero at 1 HP.
-The compass doubles as a Listen button. In the Codex, the Bestiary lets you search recorded enemies
+Archers, casters and things that spit can also strike from up to three steps away, for 60% of
+a blow. The compass doubles as a Listen button. In the Codex, the Bestiary lets you search recorded enemies
 by name, family, tier or attack.
 
 The [field kit](docs/screenshots/kit.webp) pauses the dungeon and shows the supplies in
@@ -115,13 +126,26 @@ button lights up when a hero is poisoned, falls to 30% health or lower, or needs
 Press **M** or tap the minimap to pick a landmark or explored tile. A gold trail follows known
 ground, avoiding locked doors, lowered gates and spotted traps. The arrow beside the directions
 is relative to your facing. The map always points north. Each floor remembers one waypoint in
-your save. Select the same destination again or press **Clear** to remove it.
+your save. Select the same destination again or press **Clear** to remove it. **Walk there**, or
+**T** in the dungeon, follows the trail for you and stops when something comes into sight.
+
+The [Resonance Lift](docs/screenshots/lift.webp) stands near the arrival stairs of Ironvein Deep 1, 5,
+10 and every fifth floor after. It takes the party up to Oakhaven or to any stop already found, unless
+an enemy is near. On about half the floors a corner of a hall has fallen in. Jumping into the **pit**
+skips the floor's guardian and costs every hero some health, never the last point.
+
+The **notice board** in the Town Square always holds three jobs. They count themselves while you
+explore, and pay gold and experience when you are back. **The caravan** in Hemlock's store brings six
+crates of better gear with every new deepest floor. **Outclassed gear** sells whatever would improve
+nobody in one click.
+
+An opened chest crumbles and leaves its loot on the floor in front of you.
 
 Click a portrait to see that character's inventory or give them the held item. Select equipment to
 compare its effect on each eligible hero and equip it directly. The replaced piece goes back into
 the original pack slot. Right-click or double-click for quick use. Click a specific piece of loot
 in the view to hold it. **Take all** distributes nearby loot into available packs and leaves
-the excess on the floor. The game saves on stairs and in town. The menu exports and imports
+the excess on the floor. The game saves on stairs, in town and after every quiet minute. The menu exports and imports
 save files. The title screen can also import saves. Demo URLs leave the browser save untouched.
 
 ## Build steps
@@ -136,6 +160,8 @@ npm test          # node --test tests/
 npm run test:desktop                # GTK launch, save and continue on a private Xvfb display
 npm run descent -- 7 42            # simulate both seeds with normally rolled heroes
 npm run descent -- --guard 7 42    # repeat with timed frontal blocks
+npm run descent -- --difficulty=ironclad 7   # or wanderer
+npm run descent -- --cycle=1 7     # win, then go down a second time with the same party
 tools/shoot.sh out.png 'demo=1&L=20'   # headless screenshot of any level
 ```
 
@@ -147,7 +173,7 @@ The importers only read their source folders. Neither Kaiacord nor Dungeon Hack+
 |---|---|---|
 | Kaiacord `!rpg` (`utils/ttrpg`, `docs/ttrpg`) | 369 monsters, 453 items (weapons, armour, headgear, boots, accessories, consumables, gems, ingredients), loot tables, Hemlock's stock, alchemy, races, classes, advanced classes, titles, procs, XP curve, pantheon, NPCs and their dialogue, quests, the Lore Codex, rare variants, dungeon themes, the 77 Ironvein Deep floors and their stair guardians | `tools/import_kaiacord.py` parses the registries with `ast.literal_eval` (no Kaiacord code runs) into `data/*.json`; `data/SOURCE.json` records the commit and file hashes |
 | Kaiacord rules | combat math (`combat_engine`), DEF soft cap, attack caps, Blackout, guardian scaling, Resonance Ward | ported to `src/game/combat.js`, `party.js`, `monsters.js` |
-| Dungeon Hack+ | its decoded asset pool: wallset front panels, floor/ceiling backdrops, 74 monster sprites (front + attack frames), 184 portraits, 25 sound effects | `tools/import_dhplus.py` copies a curated set to `assets/imported/` (git-ignored) with a manifest; switch with **Art** on the title screen or in the menu |
+| Dungeon Hack+ | its decoded asset pool: wallset front panels, floor/ceiling backdrops, 74 monster sprites (front + attack frames), 184 portraits, 25 sound effects | `tools/import_dhplus.py` copies a curated set to `assets/imported/` (git-ignored) with a manifest; switch with **Art pack** in Settings |
 | Dungeon Hack (via DH+'s notes) | the dungeon feature taxonomy: doors, door buttons, illusionary/false walls, stairs, wall buttons, levers, locks, pits/plates | the level feature pass in `src/game/levelgen.js` |
 
 Dungeon Hack+ is a patcher for the 1993 DOS game, not an engine: it contains no movement,
@@ -177,11 +203,14 @@ play.py                     Linux window, local resource loading and desktop lau
 windows/                    Electron window, NSIS installer and Windows icon resources
 electron-builder.cjs        packaging rules and included assets
 src/engine/                 grid.js (map array, collision, BFS), movement.js (step controller),
-                            renderer.js (frustum renderer + click raycast), assets.js, audio.js
+                            renderer.js (frustum renderer + click raycast), motes.js (dust and embers),
+                            assets.js, bestiary.js (creature pictures), audio.js, music.js (the score)
 src/game/                   game.js (rules, interaction), levelgen.js (layouts + feature pass),
                             party.js, combat.js, magic.js (spells + Ley-Bleed), monsters.js,
-                            items.js, save.js, data.js
-src/ui/                     hud.js (party grid, log), screens.js (overlays), town.js (Oakhaven)
+                            items.js, bounties.js (notice board), shop.js (caravan),
+                            navigation.js (landmarks, routes), save.js, data.js
+src/ui/                     hud.js (party grid, log), screens.js (overlays), town.js (Oakhaven),
+                            map.js, settings.js, tips.js, gamepad.js
 data/                       imported Kaiacord content (generated, committed)
 assets/art/, assets/fonts/  illustrated textures, scenes, portraits, icons and display type
 assets/generated/           procedural art and sound (generated, committed)
