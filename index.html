@@ -5,13 +5,13 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>Aethelgard Crawler</title>
   <link rel="icon" href="assets/art/helmet.png">
-  <link rel="preload" as="image" href="assets/art/aeridor.webp">
+  <link rel="preload" as="image" href="assets/art/scenes/title.webp">
   <link rel="stylesheet" href="src/ui/style.css">
 </head>
 <body>
   <div id="app">
     <header id="head">
-      <img alt="" src="assets/art/crest.svg">
+      <img alt="" src="assets/art/crest.webp">
       <h1 id="where"></h1>
       <span id="gold"></span>
       <nav id="tools">
@@ -24,7 +24,7 @@
     </header>
     <main id="stage">
       <div id="view-wrap">
-        <canvas id="view" width="480" height="300" aria-label="First-person view of the dungeon"></canvas>
+        <canvas id="view" width="800" height="500" aria-label="First-person view of the dungeon"></canvas>
         <div id="view-fx"></div>
         <div id="encounter" hidden>
           <div><strong id="enemy-name"></strong><span id="enemy-hp"></span></div>

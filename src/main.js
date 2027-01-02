@@ -1,6 +1,6 @@
 // Boot, main loop, input, and the bridge from game state to the renderer.
 import { loadData, browserReader } from './game/data.js';
-import { initItems, itemKind } from './game/items.js';
+import { initItems, itemLook } from './game/items.js';
 import { Game, DEATH_TIME, LID_TIME } from './game/game.js';
 import { Renderer } from './engine/renderer.js';
 import { Assets, loadManifests, resolveManifest, manifestSources, themeTextures, illustratedSprites } from './engine/assets.js';
@@ -19,9 +19,9 @@ import { saveToStorage } from './game/save.js';
 import { $ } from './ui/dom.js';
 import { ckey } from './engine/grid.js';
 
-const MONSTER_H = { trivial: 0.55, easy: 0.65, medium: 0.75, hard: 0.85, deadly: 0.92, boss: 0.98 };
+const MONSTER_H = { trivial: 0.62, easy: 0.73, medium: 0.81, hard: 0.88, deadly: 0.94, boss: 0.98 };
 // The colour a creature crumbles in (ABGR).
-const EMBERS = { undead: 0xffd8f07a, ooze: 0xff7af0a0, plant: 0xff7af0a0, construct: 0xffffe08c, horror: 0xffff8cc0, demon: 0xff5078ff };
+const EMBERS = { undead: 0xffb4c878, ooze: 0xff3ca078, plant: 0xff3c8cb4, construct: 0xffbeb478, horror: 0xffc8648c, demon: 0xff2846f0 };
 
 class UI {
   async boot() {
@@ -59,17 +59,22 @@ class UI {
     if (q.get('demo')) await this.demo(q);
   }
 
-  // The view is 480 pixels wide and as tall as its frame allows, so the picture
-  // fills the window without bars while pixels stay square.
+  // The view fills its frame. The party's portraits stand over its sides on a
+  // wide window, so the 90 degrees ahead fit between them and what lies beyond
+  // runs on behind. Large windows are drawn smaller and scaled up, and smaller
+  // still on a slow machine (frame() sets sharp).
   fitView() {
     const { clientWidth: w, clientHeight: h } = this.canvas.parentElement;
-    const W = 480, H = w && h ? Math.max(200, Math.min(680, 2 * Math.round(W * h / w / 2))) : 300;
-    if (this.renderer?.H === H) return;
+    const scale = w && h ? Math.min(1, Math.sqrt(620000 / (w * h))) * (this.sharp || 1) : 1;
+    const W = 2 * Math.round((w || 800) * scale / 2), H = 2 * Math.round((h || 500) * scale / 2);
+    const sides = matchMedia('(min-width: 961px)').matches ? 2 * (document.querySelector('#party .card')?.offsetWidth || 0) + 40 : 0;
+    const focal = Math.round(Math.min(Math.max(w - sides, w * 0.5) / 2 * scale || W / 2, Math.max(H / 1.25, W / 3)));
+    if (this.renderer?.H === H && this.renderer.W === W && this.renderer.focal === focal) return;
     const old = this.renderer;
     this.canvas.width = W;
     this.canvas.height = H;
     this.ctx = this.canvas.getContext('2d');
-    this.renderer = new Renderer(W, H);
+    this.renderer = new Renderer(W, H, focal);
     this.image = new ImageData(new Uint8ClampedArray(this.renderer.buf.buffer), W, H);
     if (old?.textures) this.renderer.setTextures(old.textures);
     this.floorMap = null;   // repaint, also behind an open panel
@@ -208,7 +213,8 @@ class UI {
       if (m === 'victory') this.screens.victory();
     });
     // Town hides the canvas; its frame then has the size of the town, not of a view.
-    new ResizeObserver(() => { if (g.mode === 'dungeon') this.fitView(); }).observe(this.canvas.parentElement);
+    // A new size empties the canvas, so it is taken up by the next frame, which fills it again.
+    new ResizeObserver(() => { this.resized = true; }).observe(this.canvas.parentElement);
     document.addEventListener('pointerdown', () => this.audio.unlock(), { once: false });
     document.addEventListener('keydown', (e) => this.key(e));
     document.addEventListener('keyup', (e) => { if (e.key === ' ') g.stopStrike(); });
@@ -328,11 +334,8 @@ class UI {
     const g = this.game;
     if (g.mode !== 'dungeon') return;
     const r = this.canvas.getBoundingClientRect();
-    // object-fit: contain letterboxing
     const { W, H } = this.renderer;
-    const scale = Math.min(r.width / W, r.height / H);
-    const ox = (r.width - W * scale) / 2, oy = (r.height - H * scale) / 2;
-    const sx = (e.clientX - r.left - ox) / scale, sy = (e.clientY - r.top - oy) / scale;
+    const sx = (e.clientX - r.left) * W / r.width, sy = (e.clientY - r.top) * H / r.height;
     if (sx < 0 || sy < 0 || sx >= W || sy >= H) return;
     const hit = this.renderer.pick(g.level, g.mover, sx, sy, this.sprites || []);
     g.interact(hit);
@@ -342,7 +345,7 @@ class UI {
   updateCursor() {
     const g = this.game, c = $('#cursor-item');
     if (g.hand) {
-      const k = itemKind(g.hand.key);
+      const k = itemLook(g.hand.key);
       c.style.backgroundImage = `url(${this.assets.iconUrl(k, this.manifest)})`;
       c.style.backgroundSize = 'contain';
       c.hidden = false;
@@ -368,7 +371,7 @@ class UI {
         y: y + Math.sign(g.mover.y - m.y) * lunge, tex, lift: lift + stride, glow,
         h: Math.min(MONSTER_H[m.tier] || 0.8, lift ? 0.85 : 1) * (1 + 0.013 * breath), wScale: 1 - 0.009 * breath,
         dissolve: m.alive ? 0 : 1 - m.dying / DEATH_TIME, ember: EMBERS[m.family],
-        tint: this.useClassic && !m.rareDrop ? null : m.tint, flash: m.flash, pickable: m.alive });
+        tint: m.rareDrop ? m.tint : this.useClassic ? null : m.tint.map((v) => (1 + v) / 2), flash: m.flash, pickable: m.alive });
       if (!m.alive) continue;
       if (!g.flags.seenMonsters[m.key] && this.renderer.visibleCells.has(ckey(m.x, m.y))) {
         g.flags.seenMonsters[m.key] = true;
@@ -395,7 +398,7 @@ class UI {
         const side = (i - (n - 1) / 2) * Math.min(0.24, 0.66 / n);
         const near = (own ? -0.28 : shown ? 0.32 : 0.12) + (i % 2 ? 0.05 : 0);
         out.push({ kind: 'item', ref: it, cx: x, cy: y, x: x + 0.5 - fx * near - fy * side, y: y + 0.5 - fy * near + fx * side,
-          tex: A.icon(itemKind(it.key), M), h: 0.22, pickable: true });
+          tex: A.icon(itemLook(it.key), M), h: 0.22, pickable: true });
       });
     }
     return out;
@@ -414,6 +417,15 @@ class UI {
     this.audio.setDanger(this.danger);
   }
 
+  // Draw fewer pixels when a frame takes too long, and more again once it does not.
+  pace() {
+    const sharp = this.sharp || 1, next = this.cost > 13 ? Math.max(0.55, sharp * 0.85) : this.cost < 5 ? Math.min(1, sharp / 0.85) : sharp;
+    if (next === sharp) return;
+    this.sharp = next;
+    this.cost = 8;
+    this.fitView();
+  }
+
   frame(t) {
     const real = Math.max(0, (t - this.last) / 1000), dt = Math.min(0.05, real);
     this.last = t;
@@ -421,17 +433,23 @@ class UI {
     this.pad.update(Math.min(0.1, real));
     const paused = this.screens.current || document.hidden;
     if (!paused) g.update(dt);
+    if (this.resized && g.mode === 'dungeon') { this.resized = false; this.fitView(); }
     if (g.mode === 'dungeon' && g.level && (!paused || !this.floorMap)) {
       if (this.theme !== g.level.meta.theme) this.setTheme(g.level.meta.theme);
+      this.pace();
       if (!this.floorMap || g.floorMapDirty) { this.floorMap = Renderer.floorMap(g.level); g.floorMapDirty = false; }
       this.renderer.time = g.time;
       this.renderer.torchlit = g.party.some((c) => c.alive && c.cond.torchlit);
       this.renderer.tint = g.viewTint ? g.viewTint.rgb : [1, 1, 1];
       this.sprites = this.buildSprites();
+      this.renderer.gain = this.prefs.brightness;
+      this.renderer.steady = this.effects.reduced.matches;
+      const began = performance.now();
       this.renderer.render(g.level, g.mover, this.sprites, this.floorMap);
+      this.cost = (this.cost ?? 8) * 0.97 + (performance.now() - began) * 0.03;
       if (this.prefs.motes && !this.effects.reduced.matches) this.motes.draw(this.renderer, g.mover, g.time);
       this.ctx.putImageData(this.image, 0, 0);
-      this.effects.draw(this.ctx, g, this.sprites);
+      this.effects.draw(this.ctx, g, this.sprites, this.renderer.focal / 240);
       g.markSeen(this.renderer.visibleCells);
       if (!paused) { this.listenForDanger(dt); this.tips.update(); }
       const s = this.effects.reduced.matches || !this.prefs.shake ? 0 : g.shake;

@@ -9,7 +9,7 @@ module.exports = {
   // Only original art and game files. Never distribute the local Classic pack.
   files: [
     'windows/main.cjs', 'index.html', 'src/**/*.{js,css}', 'data/*.json',
-    'assets/art/*', 'assets/fonts/*', 'assets/generated/**/*',
+    'assets/art/**/*', 'assets/fonts/*', 'assets/generated/**/*',
   ],
   win: {
     icon: 'windows/helmet.ico',

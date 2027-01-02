@@ -94,7 +94,7 @@ guardian return fire, charged attacks, spell growth and faster camp time change 
 Browser checks used Chromium with emulated viewport sizes. Mobile hardware,
 Safari and Firefox remain unverified.
 
-The original art includes 28 creature designs for 369 species, so many still share a silhouette.
+The original art includes 58 creature designs for 369 species, so some still share a silhouette.
 The score was checked by rendering every scene offline and measuring its loudness and peaks, not by ear.
 Controller support follows the standard mapping and was tested without a physical controller.
 Local light is an approximation with directional falloff, so closely spaced rooms can share a little

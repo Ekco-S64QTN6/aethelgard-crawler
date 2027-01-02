@@ -6,7 +6,7 @@ import { CAM_BACK } from './renderer.js';
 
 const BOX = 7;
 // rise: squares per second (negative falls). sway: sideways drift.
-// size: pixels at one square. blink: how strongly the light pulses.
+// size: pixels at one square in a view 480 pixels wide. blink: how strongly the light pulses.
 const KINDS = {
   aeridor: { n: 46, rise: 0.02, sway: 0.1, size: 1.6, blink: 0.8, colors: [[120, 236, 255], [205, 246, 255]] },
   tunnels: { n: 50, rise: -0.05, sway: 0.05, size: 1.4, blink: 0.2, colors: [[190, 160, 118], [130, 108, 80]] },
@@ -32,7 +32,7 @@ export class Motes {
 
   draw(R, cam, time) {
     if (!this.kind || R.backdrop) return;
-    const { W, H, buf, depth, focal, horizon } = R, { rise, sway, size, blink } = this.kind;
+    const { W, H, buf, depth, focal, horizon } = R, fine = focal / 240, { rise, sway, size, blink } = this.kind;
     const dirX = Math.sin(cam.ca), dirY = -Math.cos(cam.ca), plX = Math.cos(cam.ca), plY = Math.sin(cam.ca);
     const px = cam.cx - dirX * CAM_BACK, py = cam.cy - dirY * CAM_BACK;
     for (const m of this.list) {
@@ -44,7 +44,7 @@ export class Motes {
       const lat = dx * plX + dy * plY;
       const z = wrap(m.z + t * rise, 1);
       const sx = Math.round(W / 2 + (lat / dep) * focal), sy = Math.round(horizon + ((0.5 - z) * focal) / dep);
-      const s = Math.min(3, Math.max(1, Math.round(size / dep)));
+      const s = Math.min(3 * fine, Math.max(1, Math.round(size * fine / dep)));
       // Fade at the floor and ceiling, in the distance and between blinks.
       const edge = Math.min(1, z * 7, (1 - z) * 7), far = Math.min(1, (3.4 - dep) * 0.9);
       const a = edge * far * (1 - blink * (0.5 + 0.5 * Math.sin(t * 2.3))) * 0.8;

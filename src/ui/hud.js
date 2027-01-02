@@ -1,7 +1,7 @@
 // Party panel (2x2 grid: front rank over back rank), message log, status line.
 import { h, $, portrait } from './dom.js';
 import { maxHp, maxMp, addToPack, klass, reach } from '../game/party.js';
-import { itemDef, itemKind } from '../game/items.js';
+import { itemDef, itemLook } from '../game/items.js';
 import { knownSpells, SPELLS, bleedLabel } from '../game/magic.js';
 import { GUARD_WINDOW, GUARD_COOLDOWN, CAMP_SPEED } from '../game/game.js';
 import { canStrike, specialAttack, onTarget } from '../game/monsters.js';
@@ -140,6 +140,7 @@ export class Hud {
       e.hp.firstChild.style.width = `${Math.max(0, (c.hp / mh) * 100)}%`;
       label(e.hp.lastChild, c.alive ? `HP  ${Math.ceil(c.hp)} / ${mh}` : 'Fallen');
       e.mp.style.visibility = mm ? 'visible' : 'hidden';
+      e.card.classList.toggle('plain', !mm);
       if (mm) { e.mp.firstChild.style.width = `${(c.mp / mm) * 100}%`; label(e.mp.lastChild, `MP  ${Math.floor(c.mp)} / ${mm}`); }
       e.card.classList.toggle('dead', !c.alive);
       e.card.classList.toggle('hit', c.flash > 0.2);
@@ -148,7 +149,7 @@ export class Hud {
       if (e.wKey !== wk) {
         e.wKey = wk;
         const blocked = i >= 2 && reach(c) === 'melee';
-        e.wIcon.src = this.icon(c.equip.weapon ? itemKind(c.equip.weapon) : 'weapon');
+        e.wIcon.src = this.icon(c.equip.weapon ? itemLook(c.equip.weapon) : 'weapon');
         label(e.atk.querySelector('.lbl'), blocked ? 'Rearm' : 'Attack');
         e.atk.querySelector('.key').hidden = blocked;
         e.atk.title = blocked ? 'Equip a ranged weapon or swap ranks'

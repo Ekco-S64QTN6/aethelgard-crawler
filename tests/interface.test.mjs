@@ -1,7 +1,7 @@
 // The parts of the interface that need no browser.
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { newGame } from './helpers.mjs';
+import { data, newGame } from './helpers.mjs';
 import { placement, MIX } from '../src/engine/audio.js';
 import { SCENES, compose } from '../src/engine/music.js';
 import { Rng } from '../src/core/rng.js';
@@ -10,6 +10,8 @@ import { nearest } from '../src/ui/gamepad.js';
 import { readPrefs } from '../src/ui/settings.js';
 import { TIPS } from '../src/ui/tips.js';
 import { iconPath } from '../src/ui/icons.js';
+import { ICONS } from '../src/engine/assets.js';
+import { itemDef, itemKind, itemLook } from '../src/game/items.js';
 import { Motes } from '../src/engine/motes.js';
 import { Renderer, flatTexture } from '../src/engine/renderer.js';
 import { Mover, STEP_TIME } from '../src/engine/movement.js';
@@ -66,6 +68,15 @@ test('tips read a live dungeon without failing and have one name each', async ()
   assert.ok(TIPS.find(([id]) => id === 'lift')[1](g));
 });
 
+test('every item has a painted picture, and a closer look never changes what it is', async () => {
+  const { items } = (await data()).items;
+  for (const key of Object.keys(items)) {
+    assert.ok(ICONS.includes(itemKind(key)) && ICONS.includes(itemLook(key)), `${key}: ${itemLook(key)}`);
+  }
+  const look = (name) => itemLook(Object.keys(items).find((key) => itemDef(key).name === name));
+  assert.deepEqual(['Iron Battle Axe', 'Steel Dagger', 'Crystal Wand', "Mage's Robe", 'Steel Longsword'].map(look), ['axe', 'dagger', 'wand', 'robe', 'weapon']);
+});
+
 test('controller focus moves to the nearest button in that direction', () => {
   const box = (left, top) => ({ left, top, width: 40, height: 20 });
   const grid = [box(0, 0), box(60, 0), box(0, 40), box(60, 40)];
@@ -102,7 +113,7 @@ test('motes float in front of walls, never through them, and crumbling creatures
   const empty = paint([]);
   const count = (dissolve) => {
     const px = paint([{ kind: 'monster', ref: {}, x: fx + 0.5, y: fy + 0.5, tex: body, h: 0.8, dissolve }]);
-    return px.reduce((n, v, i) => n + (v !== empty[i]), 0);
+    return px.reduce((n, v) => n + ((v & 255) > 2 * (v >>> 8 & 255)), 0);   // the body is red, the stone is not
   };
   const whole = count(0), half = count(0.5), gone = count(1);
   assert.ok(whole > half * 1.3 && half > gone, `${whole} ${half} ${gone}`);

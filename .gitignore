@@ -12,3 +12,6 @@ Thumbs.db
 
 # Local Windows setup and unpacked game
 /release/
+
+# Takes and cuts of the trailer (tools/trailer)
+/work/

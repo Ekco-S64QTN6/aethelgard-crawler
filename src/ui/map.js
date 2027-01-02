@@ -33,10 +33,10 @@ function glyph(ctx, kind, x, y, scale, spent) {
   ctx.scale(scale / 24, scale / 24);
   ctx.translate(-12, -12);
   ctx.lineWidth = 6;
-  ctx.strokeStyle = '#0e1826';
+  ctx.strokeStyle = '#1a1109';
   ctx.stroke(path);
   ctx.lineWidth = 3;
-  ctx.strokeStyle = spent ? '#82929f' : colors[kind];
+  ctx.strokeStyle = spent ? '#8d8171' : colors[kind];
   ctx.stroke(path);
   ctx.restore();
 }
@@ -71,26 +71,26 @@ export function drawMap(canvas, game, { mini = false, close = false, marks = lan
   const size = mini ? 18 : Math.ceil(1000 / span);
   canvas.width = canvas.height = span * size;
   const ctx = canvas.getContext('2d');
-  ctx.fillStyle = '#080f18';
+  ctx.fillStyle = '#0d0906';
   ctx.fillRect(0, 0, canvas.width, canvas.height);
   ctx.scale(size, size);
   ctx.translate(-ox, -oy);
   ctx.lineJoin = ctx.lineCap = 'round';
   for (let y = oy; y < oy + span; y++) for (let x = ox; x < ox + span; x++) {
     if (!mini) {
-      ctx.fillStyle = '#0c1622';
+      ctx.fillStyle = '#130e0a';
       ctx.fillRect(x, y, 0.98, 0.98);
     }
     if (!lv.inBounds(x, y) || !lv.seen[lv.idx(x, y)]) continue;
     if (lv.isSolid(x, y)) {
-      ctx.fillStyle = '#303846';
+      ctx.fillStyle = '#3b2f23';
       ctx.fillRect(x, y, 0.98, 0.98);
-      ctx.fillStyle = '#414957';
+      ctx.fillStyle = '#54442f';
       ctx.fillRect(x, y, 0.98, 0.07);
       continue;
     }
     const ley = Math.min(1, lv.ley[lv.idx(x, y)]);
-    ctx.fillStyle = `rgb(${53 + ley * 23},${73 + ley * 89},${84 + ley * 96})`;
+    ctx.fillStyle = `rgb(${124 - ley * 34},${104 + ley * 42},${76 + ley * 68})`;
     ctx.fillRect(x, y, 0.96, 0.96);
     const c = lv.cell(x, y);
     if (c?.door && !c.door.locked) glyph(ctx, 'door', x + 0.5, y + 0.5, 0.83, c.door.open >= 1);
@@ -101,7 +101,7 @@ export function drawMap(canvas, game, { mini = false, close = false, marks = lan
     ctx.beginPath();
     ctx.moveTo(p.x + 0.5, p.y + 0.5);
     for (const cell of path) ctx.lineTo(cell.x + 0.5, cell.y + 0.5);
-    ctx.strokeStyle = '#162025';
+    ctx.strokeStyle = '#1c130b';
     ctx.lineWidth = 0.24;
     ctx.stroke();
     ctx.setLineDash([0.2, 0.3]);
@@ -116,7 +116,7 @@ export function drawMap(canvas, game, { mini = false, close = false, marks = lan
     const wall = dir !== undefined;
     const [cx, cy] = center(mark);
     if (wall && mini) {
-      ctx.fillStyle = spent ? '#889098' : colors[kind];
+      ctx.fillStyle = spent ? '#8d8171' : colors[kind];
       ctx.fillRect(cx - 0.18, cy - 0.18, 0.36, 0.36);
     } else glyph(ctx, kind, cx, cy, wall ? 0.48 : 0.86, spent);
   }

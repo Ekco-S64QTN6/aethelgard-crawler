@@ -1,50 +1,82 @@
-// The second creature atlas gives recurring enemies and the final guardian
-// their own silhouettes. Keep the imported bestiary keys and saves intact.
+// The second and third creature atlases give recurring enemies and the final
+// guardian their own pictures. Keep the imported bestiary keys and saves intact.
 import { hashStr } from '../core/rng.js';
 
 const identities = [
   'giant_rat wererat',
-  'bat large_bat steel_bat iron_blight_bat nightwing_vampire moth stirge harpy greater_harpy great_roc griffon',
+  'bat large_bat steel_bat iron_blight_bat moth stirge',
   'blind_cave_leech abyssal_leech_spine charnel_crawler tunnel_crawler core_parasite void_lamprey mountain_nerve burrow_wurm antlion sand_angler cave_crawler depth_crawler psychic_leech bramble_grub tunnel_wyrm',
-  'abandoned_miner_ghoul rust_lung_miner the_first_miner foreman_kregg the_unburied foremans_enforcer tithe_collector decayed_shambler the_last_of_the_party',
-  'lich shadow_lich entombed_scholar the_unburied_king the_eyeless_lich_god malachar_the_undying the_tomb_sovereign vampire_lord the_count_of_shadows azure_savant dark_wizard alchemist mirror_adept pilgrim_king the_laughing_ascendant',
-  'ghost wraith ash_wraith null_wraith resonance_wraith void_wraith_lord void_stalker void_stalker_prime whispering_shade aeridorian_echo spectre revenant shadow_dancer veiled_stalker nachtmahr nightmare hollow_pilgrim hollow_snatcher the_hooded_figure darek_shadow_bound elara_turned spire_seraph the_lurking_shadow dread_sigil',
-  'dark_knight death_knight spectral_knight skull_knight crypt_warden the_ashen_knight_lord wandering_blademaster dullahan dark_rider soldier bandit bandit_captain snow_bandit trade_road_highwayman',
-  'bone_amalgam ossified_terror ossuary_golem whispering_skull_swarm bone_colossus marrow_hound bone_devil',
-  'iron_sentinel ignited_sentinel bellows_construct anvil_golem aeridorian_sentinel iron_golem iron_colossus iron_giant clockwork_guard the_last_engine the_last_engine_unbound the_living_forge brass_plated_hound',
+  'abandoned_miner_ghoul rust_lung_miner the_first_miner foreman_kregg the_unburied tithe_collector decayed_shambler the_last_of_the_party',
+  'lich shadow_lich the_unburied_king the_eyeless_lich_god malachar_the_undying the_tomb_sovereign alchemist pilgrim_king',
+  'ghost wraith ash_wraith null_wraith resonance_wraith void_wraith_lord spectre revenant shadow_dancer veiled_stalker nachtmahr hollow_pilgrim the_hooded_figure darek_shadow_bound',
+  'dark_knight death_knight spectral_knight the_ashen_knight_lord wandering_blademaster dullahan dark_rider',
+  'bone_amalgam ossified_terror ossuary_golem bone_colossus bone_devil',
+  'iron_sentinel ignited_sentinel bellows_construct anvil_golem aeridorian_sentinel iron_golem iron_colossus iron_giant clockwork_guard the_last_engine the_last_engine_unbound the_living_forge',
   'crystal_golem resonance_golem resonance_warden crystalline_abomination core_guardian crystelle core_warped_behemoth',
-  'wisp mold_wisp ice_wisp forge_fire_wisp shadow_wisp corpse_lantern cinder_mote mote_swarm ember_bloat needle_sprite air_elemental',
-  'pit_viper sea_snake sea_serpent wind_serpent forest_adder snap_eel basilisk naga lamia medusa gorgon gorgon_queen ruin_gorgon',
-  'minotaur behemoth great_behemoth king_behemoth ancient_behemoth',
-  'hydra cave_hydra chimera chimera_beast ruin_chimera echo_of_the_twin_maw',
+  'wisp mold_wisp ice_wisp forge_fire_wisp shadow_wisp cinder_mote mote_swarm ember_bloat needle_sprite air_elemental',
+  'pit_viper sea_snake sea_serpent wind_serpent forest_adder snap_eel basilisk naga lamia medusa gorgon_queen',
+  'minotaur',
+  'hydra cave_hydra echo_of_the_twin_maw',
   'mimic ore_mimic burial_mimic whispering_urn',
   'the_mountain_heart',
+  // the third atlas
+  'void_stalker void_stalker_prime the_lurking_shadow',
+  'aeridorian_echo spire_seraph elara_turned whispering_shade',
+  'gas_spore puffcap',
+  'eyeless_horror deep_stalker subterranean_prowler blind_ravager pulse_walker',
+  'thought_reaver thought_reaver_outcast thought_reaver_elder thought_eater the_elder_mind',
+  'dead_gaze_tyrant gaze_tyrant gaze_sovereign hollow_snatcher dread_sigil',
+  'slag_crawler_spine abyssal_crawler chittering_skitterer ruin_crawler giant_centipede fire_beetle',
+  'cave_troll troll tunnel_hulk resonance_warped_troll mossy_troll ogre',
+  'storm_giant titan gigas hill_gigas fire_gigas whisperwood_titan',
+  'flesh_forged_construct',
+  'crypt_stalker ghoul soil_ghoul ghast zombie',
+  'cairn_wight wight crypt_warden skull_knight',
+  'smoldering_ash_walker furnace_wight vessel_husk',
+  'marrow_hound',
+  'brass_plated_hound',
+  'whispering_skull_swarm corpse_lantern',
+  'entombed_scholar azure_savant dark_wizard mirror_adept the_laughing_ascendant',
+  'cave_bear earth_bear owlbear',
+  'manticore chimera chimera_beast ruin_chimera',
+  'accursed_tree treant elder_treant',
+  'bog_hag',
+  'crag_raptor great_roc harpy greater_harpy griffon crow_folk cockatrice',
+  'gorgon ruin_gorgon behemoth great_behemoth king_behemoth ancient_behemoth bulette',
+  'chain_horror vorath_chain_devil',
+  'nightmare',
+  'gargoyle homunculus imp',
+  'orc_centurion orc_pawn bugbear troglodyte',
+  'vampire_lord the_count_of_shadows nightwing_vampire',
+  'bandit bandit_captain snow_bandit soldier trade_road_highwayman foremans_enforcer',
+  'lizardman lizardfolk thorn_lizard elder_raptor',
 ];
 const tile = new Map(identities.flatMap((names, i) => names.split(' ').map(key => [key, i])));
 
 // Creatures filed under one family that look like another in the first atlas.
 const likenesses = {
   beast: 'gnoll gnoll_pup gnoll_hunter werewolf snipper',
-  insect: 'giant_centipede drider web_tender emissary_of_the_web_queen leg_eater rust_monster whisperwood_crayfish',
-  horror: 'deep_spawn deepwater_sovereign kraken gloom_ray subterranean_prowler deep_stalker the_sealed_one gas_spore',
-  demon: 'gargoyle homunculus apocalypse',
-  giant: 'bugbear troglodyte blind_ravager orc_centurion hill_gigas',
+  insect: 'drider web_tender emissary_of_the_web_queen leg_eater rust_monster whisperwood_crayfish',
+  horror: 'deep_spawn deepwater_sovereign kraken gloom_ray the_sealed_one',
+  demon: 'apocalypse',
   ooze: 'mud_element',
-  dragon: 'tarrasque lizardman lizardfolk thorn_lizard elder_raptor crag_raptor',
+  dragon: 'tarrasque',
   undead: 'burrow_knave',
-  elemental: 'echo_of_the_burning_heart vessel_husk furnace_wight',
+  elemental: 'echo_of_the_burning_heart',
 };
 const likeness = new Map(Object.entries(likenesses).flatMap(([family, names]) => names.split(' ').map(key => [key, family])));
+
+const FLOATING = new Set([1, 5, 10, 15, 17, 18, 21, 31]);
 
 export const pictured = () => [...tile.keys(), ...likeness.keys()];
 
 export function creatureEffects(m, time) {
   const i = tile.get(m.key);
-  const floating = i === 1 || i === 5 || i === 10 || i === 15;
+  const floating = FLOATING.has(i);
   const lift = floating ? 0.12 + 0.028 * Math.sin(time * 3 + m.x + m.y) : 0;
   let glow;
   if (i === 15 || /fire|cinder|molten|ignited|smoldering/.test(m.key)) glow = 'warm';
-  else if (i === 9 || i === 10 || i === 5 || m.key === 'crystal_dragon') glow = 'cool';
+  else if (i === 9 || i === 10 || i === 5 || i === 17 || i === 31 || m.key === 'crystal_dragon') glow = 'cool';
   return { lift, glow };
 }
 
@@ -87,7 +119,7 @@ export function monsterSprite(assets, manifest, key, family, attacking = false, 
   const variants = manifest.monsterVariants[look] || manifest.monsterVariants.humanoid;
   const v = variants[variant % variants.length];
   const i = tile.get(key);
-  const special = !manifest.classic && assets.art?.bestiary?.[i];
+  const special = !manifest.classic && (i < 16 ? assets.art?.bestiary?.[i] : assets.art?.wilds?.[i - 16]);
   const tex = special || v.sprite;
   if (!tex) return assets.t(attacking ? v.attack : v.front) || assets.t(v.front);
   // Pictures whose colour is their skin or their flame can change it.

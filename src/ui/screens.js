@@ -10,7 +10,7 @@ import {
   BASE_CLASSES, DEFAULT_PARTY, createCharacter, rollStats, maxHp, maxMp, attackMod, defense, critThreshold, attackCooldown, reach,
   equipFromPack, compareGear, unequip, addToPack, klass, raiseStat, xpFor, mod, SLOTS, PACK_SLOTS,
 } from '../game/party.js';
-import { itemDef, itemKind, describeItem, canEquip, isStackable, weaponReach } from '../game/items.js';
+import { itemDef, itemLook, describeItem, canEquip, isStackable, weaponReach } from '../game/items.js';
 import { knownSpells, SPELLS, feedbackRisk, mitigation, bleedLabel, spellRange, amplification } from '../game/magic.js';
 import { DIFFICULTIES } from '../game/game.js';
 import { describeJob } from '../game/bounties.js';
@@ -62,7 +62,7 @@ export class Screens {
   closeBtn() { return h('button', { class: 'close', onclick: () => this.close(), 'aria-label': 'Close' }, '✕'); }
 
   icon(key) {
-    const k = itemKind(key);
+    const k = itemLook(key);
     return this.ui.assets.iconUrl(k, this.ui.manifest);
   }
 
@@ -85,7 +85,7 @@ export class Screens {
     };
     updateSound();
     this.open('title', h('div', { class: 'title-screen' },
-      h('img', { class: 'crest', alt: '', src: 'assets/art/crest.svg' }),
+      h('img', { class: 'crest', alt: '', src: 'assets/art/crest.webp' }),
       h('h1', {}, h('span', {}, 'Aethelgard'), ' ', h('small', {}, 'Crawler')),
       h('p', { class: 'sub' }, 'A descent beneath the Aeridor Ruins'),
       h('nav', { class: 'title-commands' },
@@ -119,7 +119,7 @@ export class Screens {
           h('h3', {}, party ? party.map(c => c.name).join(' · ') : invalid ? 'Unreadable save' : 'Open slot'),
           party && h('div', {}, floor ? `Floor ${floor}` : 'Oakhaven', ` · Deepest ${deepest || 0} · ${gold} gold`),
           party && h('small', { class: 'muted' }, [DIFFICULTIES[difficulty]?.name, time && span(time), won && 'Mountain Heart slain'].filter(Boolean).join(' · ')),
-          savedAt && h('small', { class: 'muted' }, new Date(savedAt).toLocaleString())),
+          savedAt && h('small', { class: 'muted' }, ` · ${new Date(savedAt).toLocaleString()}`)),
         h('div', { class: 'save-actions' },
           h('button', { class: recent?.slot === slot && !replace ? 'primary' : '', onclick: select }, label),
           !empty && h('button', { onclick: () => this.exportSave(loadFromStorage(slot)) }, 'Export')));
@@ -191,7 +191,7 @@ export class Screens {
       paint();
       return h('div', { class: 'pc' },
         h('div', { class: 'muted', style: { fontSize: '11px', letterSpacing: '.1em' } }, i < 2 ? `FRONT RANK ${i + 1}` : `BACK RANK ${i - 1}`),
-        h('div', { class: 'row', style: { justifyContent: 'center' } },
+        h('div', { class: 'choose' },
           h('button', { onclick: () => { s.pi--; paint(); }, 'aria-label': 'Previous portrait' }, '‹'), img,
           h('button', { onclick: () => { s.pi++; paint(); }, 'aria-label': 'Next portrait' }, '›')),
         name, race, cls, statBox,
@@ -370,12 +370,11 @@ export class Screens {
     const others = g.party.map((p, j) => j === i ? null : h('button', { onclick: () => { [g.party[i], g.party[j]] = [g.party[j], g.party[i]]; this.ui.hud.buildParty(); this.inventory(j); } }, p.name)).filter(Boolean);
 
     this.open('inventory', this.closeBtn(),
-      h('div', { class: 'tabs' }, ...g.party.map((p, j) => h('button', { class: j === i ? 'on' : '', onclick: () => this.inventory(j) }, p.name))),
+      h('div', { class: 'tabs people' }, ...g.party.map((p, j) => h('button', { class: j === i ? 'on' : '', onclick: () => this.inventory(j) }, portrait(p.portrait), p.name))),
       h('div', { class: 'inv' },
         h('div', {},
-          h('div', { class: 'row' }, portrait(c.portrait),
-            h('div', {}, h('div', {}, c.name), h('div', { class: 'muted' }, `${c.race} ${g.charTitle(c)}`), h('div', { class: 'muted' }, `Level ${c.level}`))),
-          h('h3', { style: { marginTop: '12px' } }, 'Equipped'),
+          h('div', { class: 'bust' }, portrait(c.portrait),
+            h('div', { class: 'who' }, h('h2', {}, c.name), h('div', { class: 'muted' }, `${c.race} ${g.charTitle(c)} · Level ${c.level}`))),
           h('div', { class: 'equip' }, ...equipEls),
           c.advPending ? h('button', { style: { marginTop: '10px' }, onclick: () => this.advance(i) }, 'Choose advancement') : null,
           h('div', { class: 'muted', style: { fontSize: '12px', marginTop: '12px' } }, 'Swap rank with:'),

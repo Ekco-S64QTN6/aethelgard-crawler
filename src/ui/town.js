@@ -1,8 +1,8 @@
 // Oakhaven: the hub between descents. Services and NPCs from Kaiacord's !rpg
 // (world.py LOCATION_DATA, npc_registry, quest_registry, alchemy, Hemlock's stock).
 import { icon } from './icons.js';
-import { h, $ } from './dom.js';
-import { itemDef, itemKind, describeItem, canEquip } from '../game/items.js';
+import { h, $, folk } from './dom.js';
+import { itemDef, itemKind, itemLook, describeItem, canEquip } from '../game/items.js';
 import { maxHp, maxMp, addToPack, removeFromPack, packHas, mod, gainXp, exchangeItems } from '../game/party.js';
 import { RUINS_FLOORS } from '../game/levelgen.js';
 import { describeJob, dropJob, postJobs } from '../game/bounties.js';
@@ -78,6 +78,7 @@ export class Town {
         class: id === 'descend' ? 'ruins' : '', onclick: () => this.visit(id),
       }, icon(id), h('span', {}, name, h('small', {}, sub)))));
     this.root.classList.toggle('square', square);
+    this.root.dataset.place = this.place;
     this.root.replaceChildren(banner, h('div', { class: 'town-content' },
       square ? nav : null, this[`p_${this.place}`]()));
   }
@@ -99,13 +100,13 @@ export class Town {
         if (q.tasks.every((x) => st.done.includes(x)) && !g.completeQuest(qid)) st.done.pop();
       }
     }
-    return h('div', { class: 'card', style: { marginTop: '10px' } },
-      h('div', { style: { color: 'var(--gold)' } }, n.name), h('div', { class: 'muted' }, n.dialogue_hook || n.description), h('p', { class: 'lore' }, `"${line}"`));
+    return h('div', { class: 'speech' }, folk(id), h('div', {},
+      h('h3', {}, n.name), h('div', { class: 'muted' }, n.dialogue_hook || n.description), h('p', { class: 'lore' }, `“${line}”`)));
   }
 
   npcButtons(ids) {
     const out = h('div', {});
-    return [h('div', { class: 'row' }, ...ids.map((id) => h('button', { onclick: () => out.replaceChildren(this.talk(id)) }, `Talk to ${TALKABLE[id]}`))), out];
+    return [h('div', { class: 'row' }, ...ids.map((id) => h('button', { class: 'person', onclick: () => out.replaceChildren(this.talk(id)) }, folk(id), h('span', {}, h('small', {}, 'Talk to'), TALKABLE[id])))), out];
   }
 
   p_square() {
@@ -145,7 +146,7 @@ export class Town {
     for (const c of g.party) c.pack.forEach((it, i) => {
       if (!it || !itemDef(it.key)?.value || it.key.startsWith('lore:')) return;
       sellRows.push(h('button', { onclick: () => { g.gold += this.sellPrice(it.key); removeFromPack(c, it.key, 1); g.log(`Sold ${itemDef(it.key).name} for ${this.sellPrice(it.key)} gold.`); this.render(); } },
-        `${itemDef(it.key).name}${it.n > 1 ? ' x' + it.n : ''}`, h('small', {}, `${c.name} · sell for ${this.sellPrice(it.key)}`)));
+        this.picture(it.key), `${itemDef(it.key).name}${it.n > 1 ? ' x' + it.n : ''}`, h('small', {}, `${c.name} · sell for ${this.sellPrice(it.key)}`)));
     });
     return h('div', {}, h('p', { class: 'lore' }, 'Cluttered shelves, dried herbs and iron. Something sealed in wax on the top shelf. He does not look up when you enter.'),
       ...this.npcButtons(['hemlock']),
@@ -155,7 +156,7 @@ export class Town {
         const to = g.party.find((c) => canEquip(c, k) && addToPack(c, k, 1)) || g.party.find((c) => addToPack(c, k, 1));
         if (!to) return g.log('Every pack is full.', 'bad');
         g.gold -= this.buyPrice(k); g.log(`Bought ${itemDef(k).name} (${to.name}).`); this.render();
-      }, title: describeItem(k) }, `${itemDef(k).name} · ${this.buyPrice(k)}g`, h('small', {}, describeItem(k, g.party))))),
+      }, title: describeItem(k) }, this.picture(k), `${itemDef(k).name} · ${this.buyPrice(k)}g`, h('small', {}, describeItem(k, g.party))))),
       h('div', { class: 'row', style: { marginTop: '12px' } }, h('h3', { style: { margin: '0' } }, 'Sell'),
         spare.length ? h('button', { title: spare.map((s) => itemDef(s.key).name).join(', '), onclick: () => {
           for (const s of spare) removeFromPack(s.c, s.key, s.n);
@@ -164,6 +165,11 @@ export class Town {
           this.render();
         } }, `Outclassed gear (${spare.length}) · ${worth}g`) : null),
       sellRows.length ? h('div', { class: 'grid-btns' }, ...sellRows) : h('p', { class: 'muted' }, 'Nothing to sell.'));
+  }
+
+  // What it is, beside its name.
+  picture(key) {
+    return h('img', { class: 'ware', alt: '', src: this.ui.assets.iconUrl(itemLook(key), this.ui.manifest) });
   }
 
   // Show who gains from each crate, so a price is never a guess.
@@ -182,7 +188,7 @@ export class Town {
           caravanSold(g, k);
           g.log(`Bought ${d.name} (${to.name}).`, 'good');
           this.render();
-        } }, `${d.name} · ${price}g`, h('small', {}, describeItem(k, g.party)), better.length ? h('small', { class: 'gain' }, `A step up for ${better.join(', ')}`) : null);
+        } }, this.picture(k), `${d.name} · ${price}g`, h('small', {}, describeItem(k, g.party)), better.length ? h('small', { class: 'gain' }, `A step up for ${better.join(', ')}`) : null);
       }))];
   }
 
@@ -227,7 +233,7 @@ export class Town {
         return h('button', { disabled: !ok, onclick: () => {
           if (!exchangeItems(g.party, r.ingredients, [r.result])) return g.log('Make room for the brew first.', 'bad');
           g.log(`Brewed ${itemDef(r.result)?.name || r.name}.`, 'good'); this.render();
-        } }, r.name, h('small', {}, r.ingredients.map((k) => `${have(k) ? '✓' : '○'} ${itemDef(k)?.name || k}`).join(' + ')), h('small', {}, r.description));
+        } }, this.picture(r.result), r.name, h('small', {}, r.ingredients.map((k) => `${have(k) ? '✓' : '○'} ${itemDef(k)?.name || k}`).join(' + ')), h('small', {}, r.description));
       })));
   }
 
@@ -239,7 +245,7 @@ export class Town {
       const req = q.requirements?.level || 1;
       if (st?.state === 'done') return h('p', { class: 'muted' }, `${q.name}: complete.`);
       if (st) return h('p', {}, h('b', {}, q.name), ' (active) ', h('span', { class: 'muted' }, q.tasks.map((t) => `${st.done.includes(t) ? '✓' : '○'} ${t.replace(/_/g, ' ')}`).join('  ')));
-      return h('div', { class: 'row', style: { marginBottom: '6px' } }, h('button', { disabled: lvl < req, onclick: () => { g.flags.quests[id] = { state: 'active', done: [] }; g.log(`Quest accepted: ${q.name}.`, 'good'); this.render(); } }, `Accept: ${q.name}`),
+      return h('div', { class: 'errand' }, h('button', { disabled: lvl < req, onclick: () => { g.flags.quests[id] = { state: 'active', done: [] }; g.log(`Quest accepted: ${q.name}.`, 'good'); this.render(); } }, `Accept: ${q.name}`),
         h('span', { class: 'lore' }, q.description), lvl < req ? h('span', { class: 'muted' }, `(level ${req})`) : null);
     });
     return rows.length ? h('div', { style: { marginTop: '10px' } }, h('h3', {}, 'Quests'), ...rows) : null;

@@ -188,8 +188,8 @@ are unchanged; edit the file and re-run `npm run data` to change any of them.
 
 ### Art packs
 
-- **Original** (default, committed) uses the [illustrated scenes and texture sheets](docs/ART.md)
-  in `assets/art/` with procedural decorations, fallback textures and synthesized sound from
+- **Original** (default, committed) uses the [painted scenes, creatures and textures](docs/ART.md)
+  in `assets/art/` with procedural fallback textures and synthesized sound from
   `tools/gen_assets.py`. Cinzel is bundled locally under the [SIL Open Font License](assets/fonts/cinzel-OFL.txt).
 - **Classic** (local only): Dungeon Hack / Eye of the Beholder / Menzoberranzan art decoded by
   Dungeon Hack+ from your own game copies. It is commercial game data: keep it out of anything you
@@ -214,6 +214,6 @@ src/ui/                     hud.js (party grid, log), screens.js (overlays), tow
 data/                       imported Kaiacord content (generated, committed)
 assets/art/, assets/fonts/  illustrated textures, scenes, portraits, icons and display type
 assets/generated/           procedural art and sound (generated, committed)
-tools/                      importers, asset generator, static server, screenshot script
+tools/                      importers, asset generator, painting and packing of the artwork, the trailer, static server, screenshots
 tests/                      levels (all 80 solvable), game rules + autopilot, renderer
 ```

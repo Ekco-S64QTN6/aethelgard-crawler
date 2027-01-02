@@ -44,6 +44,9 @@ Read `README.md` (what and how), then `docs/DESIGN.md` (lore mapping, Ley-Bleed,
 * `src/ui/`: DOM UI (`hud.js` party grid + log, `screens.js` overlays, `town.js` Oakhaven, `settings.js`
   preferences shared by all parties, `tips.js` first-time hints, `gamepad.js`).
 * `assets/art/`: illustrated sheets mapped by `src/engine/assets.js`, `src/engine/bestiary.js` and `src/ui/dom.js`. See `docs/ART.md`.
+* `tools/paint.py` (prompts and painter, needs the graphics card), `tools/pack_art.py` (raw paintings → `assets/art/`). Never
+  touch up a sheet by hand: change the prompt or the packer. Look: dark, dirty, painted; no outlines, no clean surfaces.
+* `tools/trailer/`: films the game on its own clock. See its `README.md`; its output goes to `work/` (not in the repository).
 * `tools/import_kaiacord.py` (+ `name_scrub.json`: renames franchise names; `FAMILY_RULES` /
   `FAMILY_OVERRIDES` pick each monster's sprite family), `tools/gen_assets.py`,
   `tools/import_dhplus.py` (theme → DH+ wallset/backdrop table, family → sprite lists, sfx map).

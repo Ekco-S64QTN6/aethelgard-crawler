@@ -8,7 +8,7 @@ import { DIFFICULTIES } from '../game/game.js';
 const KEY = 'aethelgard-crawler-prefs';
 const PACES = { calm: ['Calm', 1.5], normal: ['Normal', 1], quick: ['Quick', 0.6], instant: ['Instant', 0] };
 const SIZES = { small: ['Small', 0.9], normal: ['Normal', 1], large: ['Large', 1.15], huge: ['Largest', 1.3] };
-const DEFAULTS = { classic: false, muted: false, ...MIX, pace: 'normal', text: 'normal', shake: true, motes: true, tips: true, seenTips: [] };
+const DEFAULTS = { classic: false, muted: false, ...MIX, pace: 'normal', text: 'normal', brightness: 1, shake: true, motes: true, tips: true, seenTips: [] };
 
 export function readPrefs(text) {
   let saved = {};
@@ -16,6 +16,7 @@ export function readPrefs(text) {
   const p = { ...DEFAULTS, seenTips: [] };
   for (const k of ['classic', 'muted', 'shake', 'motes', 'tips']) if (typeof saved[k] === 'boolean') p[k] = saved[k];
   for (const k of Object.keys(MIX)) if (Number.isFinite(saved[k])) p[k] = Math.max(0, Math.min(1, saved[k]));
+  if (Number.isFinite(saved.brightness)) p.brightness = Math.max(0.6, Math.min(2, saved.brightness));
   if (Object.hasOwn(PACES, saved.pace)) p.pace = saved.pace;
   if (Object.hasOwn(SIZES, saved.text)) p.text = saved.text;
   if (Array.isArray(saved.seenTips)) p.seenTips = saved.seenTips.filter((t) => typeof t === 'string');
@@ -62,6 +63,10 @@ export function settingsPanel(ui, onDifficulty) {
       h('label', { class: 'setting' }, h('span', {}, 'Sound on'),
         h('input', { type: 'checkbox', checked: !audio.muted, onchange: () => ui.toggleMute() }))),
     h('section', {}, h('h3', {}, 'View'),
+      h('label', { class: 'setting' }, h('span', {}, 'Torchlight', h('small', {}, 'How far into the dark you see.')),
+        h('input', { type: 'range', min: 60, max: 200, step: 10, value: Math.round(prefs.brightness * 100), 'aria-label': 'Torchlight',
+          oninput: (e) => { prefs.brightness = Number(e.target.value) / 100; e.target.nextSibling.textContent = e.target.value + '%'; ui.floorMap = null; change(); } }),
+        h('output', {}, Math.round(prefs.brightness * 100) + '%')),
       choice('text', 'Text size', SIZES),
       choice('pace', 'Step speed', PACES),
       toggle('motes', 'Dust and embers'),

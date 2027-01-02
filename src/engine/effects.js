@@ -1,4 +1,4 @@
-// Short-lived combat effects painted at the dungeon's native resolution.
+// Short-lived combat effects painted over the dungeon view.
 // They use the simulation clock so opening a panel also freezes the effects.
 import { specialAttack } from '../game/monsters.js';
 
@@ -19,15 +19,17 @@ export class CombatEffects {
     });
   }
 
-  draw(ctx, game, sprites) {
+  // unit: canvas pixels to one pixel of the 480-wide view the sizes below are for.
+  draw(ctx, game, sprites, unit = 1) {
     if (this.reduced.matches) return;
     this.centers = new Map();
-    for (const s of sprites) if (s.kind === 'monster' && s.center) this.centers.set(s.ref, s.center);
+    for (const s of sprites) if (s.kind === 'monster' && s.center) this.centers.set(s.ref, s.center.map((v) => v / unit));
     const foe = game.monsterAhead(3);
     const charging = foe?.windup && foe.held <= 0 && this.centers.has(foe);
     if (!charging && !this.bursts.length && game.guardUntil <= game.time) return;
     ctx.save();
-    const { width, height } = ctx.canvas;
+    ctx.scale(unit, unit);
+    const width = ctx.canvas.width / unit, height = ctx.canvas.height / unit;
     const now = game.time;
     if (charging) {
       const progress = 1 - foe.tAttack / foe.windup.duration;
@@ -47,19 +49,19 @@ export class CombatEffects {
       ctx.scale(b.side, 1);
       ctx.globalCompositeOperation = 'lighter';
       const magic = block || b.kind === 'staff' || b.kind === 'spell';
-      const color = magic ? '#4ce6ff' : b.crit ? '#ff8240' : '#ffc052';
+      const color = magic ? '#6fcfc9' : b.crit ? '#e8743a' : '#d8b98c';
       if (t < 0.17 && !block) {
         const a = t / 0.17;
         ctx.globalAlpha = (1 - a * a) * (b.miss ? 0.38 : 0.86);
         ctx.fillStyle = color;
         if (b.kind === 'melee') {
-          // Taper both ends of the blade's arc.
-          const r = size * 0.7;
-          for (let i = 0; i < 80; i++) {
-            const u = i / 80, k = u - 0.62 + 0.4 * a;
-            const w = Math.round((b.crit ? 6 : 4) * Math.sin(u * Math.PI));
-            ctx.fillRect(Math.round(r * k), Math.round(r * (k * k - k * 0.85)), 2, w);
-          }
+          // A blade's arc: a thin crescent, sharp at both ends, drawn out as it passes.
+          const r = size * 0.72, from = -0.62 + 0.3 * a, to = Math.min(0.42, from + 0.35 + 1.4 * a), wide = size * (b.crit ? 0.05 : 0.032) * (1 - 0.6 * a);
+          const at = (k) => [r * k, r * (k * k - k * 0.85)];
+          ctx.beginPath();
+          for (let i = 0; i <= 24; i++) { const [px, py] = at(from + (to - from) * i / 24); ctx.lineTo(px, py - wide * Math.sin(Math.PI * i / 24)); }
+          for (let i = 24; i >= 0; i--) { const [px, py] = at(from + (to - from) * i / 24); ctx.lineTo(px, py + wide * 0.35 * Math.sin(Math.PI * i / 24)); }
+          ctx.fill();
         } else {
           // The trailing light contracts toward the point of impact.
           const len = (1 - a) * (height - y);
@@ -75,12 +77,14 @@ export class CombatEffects {
         const speed = Math.min(1.3, size / 110) * (b.crit ? 1.4 : 1);
         for (let i = 0; i < (b.crit || block ? 26 : 13); i++) {
           const angle = i * 2.4, dist = t * (60 + i * 43 % 140) * speed;
-          const sx = Math.round(Math.cos(angle) * dist), sy = Math.round(Math.sin(angle) * dist + t * (280 * t - 55));
+          const vx = Math.cos(angle), vy = Math.sin(angle), sx = vx * dist, sy = vy * dist + t * (280 * t - 55), tail = 5 * (1 - t / 0.38);
           ctx.globalAlpha = (1 - t / 0.38) ** 2;
-          ctx.fillStyle = color;
-          ctx.fillRect(sx - 2, sy - 2, 6, 6);
-          ctx.fillStyle = '#fffadd';
-          ctx.fillRect(sx, sy, 2, 2);
+          ctx.strokeStyle = i % 3 ? color : '#fff0cf';
+          ctx.lineWidth = i % 3 ? 1.6 : 0.9;
+          ctx.beginPath();
+          ctx.moveTo(sx, sy);
+          ctx.lineTo(sx - vx * tail, sy - vy * tail - t * tail * 2);
+          ctx.stroke();
         }
       }
       ctx.restore();
@@ -97,11 +101,15 @@ function missile(ctx, b, t, x, y, size, width, height) {
     const u = Math.min(1, t * 1.5) - i * 0.045;
     if (u < 0) continue;
     const k = u * u, r = Math.max(1, (2 + size * 0.03) * (1 + k * 5) * (1 - i * 0.1));
+    const cx = x + (width / 2 - x) * k, cy = y + (height * 0.86 - y) * k, light = ctx.createRadialGradient(cx, cy, 0, cx, cy, r * 2.4);
     ctx.globalAlpha = (1 - i / 8) * Math.min(1, (1 - t) * 3);
-    ctx.fillStyle = i ? b.color : '#fff6e0';
-    const cx = Math.round(x + (width / 2 - x) * k), cy = Math.round(y + (height * 0.86 - y) * k);
-    ctx.fillRect(cx - Math.round(r), cy - Math.round(r / 2), Math.round(r * 2), Math.round(r));
-    ctx.fillRect(cx - Math.round(r / 2), cy - Math.round(r), Math.round(r), Math.round(r * 2));
+    light.addColorStop(0, i ? b.color : '#fff6e0');
+    light.addColorStop(0.35, b.color);
+    light.addColorStop(1, 'transparent');
+    ctx.fillStyle = light;
+    ctx.beginPath();
+    ctx.arc(cx, cy, r * 2.4, 0, Math.PI * 2);
+    ctx.fill();
   }
   ctx.restore();
 }
@@ -132,14 +140,14 @@ function charge(ctx, x, y, size, progress, color) {
   ctx.restore();
 }
 
-// A raised, translucent guard with a brass rim and a crystal boss.
+// A raised shield of dark iron with a worn brass rim and a crystal boss.
 function shield(ctx, x, y, amount) {
   ctx.save();
   ctx.translate(x, y + Math.round(40 * (1 - amount)));
   ctx.globalAlpha = amount;
   const shade = ctx.createLinearGradient(0, -85, 0, 0);
-  shade.addColorStop(0, '#3abbd594');
-  shade.addColorStop(1, '#031426ec');
+  shade.addColorStop(0, '#3b322be0');
+  shade.addColorStop(1, '#0a0807f4');
   for (const side of [-1, 1]) {
     ctx.save();
     ctx.scale(side, 1);
@@ -152,19 +160,20 @@ function shield(ctx, x, y, amount) {
     ctx.lineTo(0, 0);
     ctx.fillStyle = shade;
     ctx.fill();
-    for (const [color, width] of [['#101222', 9], ['#c38443', 5], ['#ffdf96', 2]]) {
+    for (const [color, width] of [['#0b0908', 9], ['#6a5132', 5], ['#b99662', 1.5]]) {
       ctx.strokeStyle = color;
       ctx.lineWidth = width;
       ctx.stroke();
     }
-    ctx.strokeStyle = '#79ecff';
+    ctx.strokeStyle = '#8d744b88';
+    ctx.lineWidth = 1.5;
     ctx.beginPath();
     ctx.moveTo(8, -68);
     ctx.lineTo(20, -61);
     ctx.lineTo(80, -49);
     ctx.lineTo(73, -4);
     ctx.stroke();
-    ctx.fillStyle = '#ffd67f';
+    ctx.fillStyle = '#a98a58';
     for (const i of [33, 56, 79]) ctx.fillRect(i, -75 + i / 5, 3, 3);
     ctx.restore();
   }
@@ -174,12 +183,12 @@ function shield(ctx, x, y, amount) {
   ctx.lineTo(0, -21);
   ctx.lineTo(-13, -51);
   ctx.closePath();
-  ctx.fillStyle = '#10658d';
+  ctx.fillStyle = '#1c5258';
   ctx.fill();
   ctx.lineWidth = 3;
-  ctx.strokeStyle = '#7afdff';
+  ctx.strokeStyle = '#8ccfca';
   ctx.stroke();
-  ctx.fillStyle = '#ffffff';
+  ctx.fillStyle = '#dff6f2';
   ctx.fillRect(-2, -62, 4, 22);
   ctx.restore();
 }

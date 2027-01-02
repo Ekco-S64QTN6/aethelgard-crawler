@@ -68,6 +68,20 @@ export function itemKind(key) {
   return 'bag';
 }
 
+// A closer look than the kind, for the picture only: what the thing is called.
+const LOOKS = {
+  weapon: [['greatsword', /greatsword|cleaver|dragon slayer|worldsplitter|ruinbreaker/], ['axe', /\baxe|halberd|pick|scythe/], ['spear', /spear/],
+    ['mace', /hammer|flail|morning star|club|mjolnir/], ['dagger', /dagger|knife|stiletto|dirk|shiv|fang|whisper|quiet death|last laugh/]],
+  staff: [['wand', /wand|rod|scepter/], ['orb', /orb|focus|chime|cipher|singularity/]],
+  armor: [['robe', /robe|vestment|garb|cloak|raiment|shroud|mantle|weave|cloth/]],
+  head: [['crown', /crown|circlet|diadem|halo|ribbon|hairpin|brilliance/], ['hood', /hood|cowl|cap|hat|coif|mitre|mask|last face/]],
+  accessory: [['amulet', /pendant|necklace|rosary|charm|periapt|token|amulet|pearl|lotus|medallion|talisman|sigil|symbol/]],
+};
+export function itemLook(key) {
+  const kind = itemKind(key), name = itemDef(key)?.name.toLowerCase() || '';
+  return LOOKS[kind]?.find(([, words]) => words.test(name))?.[0] || kind;
+}
+
 export function isStackable(key) {
   const d = itemDef(key);
   return !!d && d.slot === 'consumable' && !key.startsWith('lore:');
